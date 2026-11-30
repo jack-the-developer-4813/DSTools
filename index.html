@@ -223,7 +223,7 @@
           <a class="btn btn-primary" href="https://github.com/jack-the-developer-4813/DSTools/archive/refs/heads/main.zip" download>
             &#11015; Download DSTools v1.2 (.zip)
           </a>
-          <a class="btn btn-secondary" href="DSTools.ps1" download="DSTools.ps1">
+          <a class="btn btn-secondary" href="DSTools.ps1" onclick="downloadPs1(event)">
             DSTools.ps1 Only
           </a>
         </div>
@@ -376,6 +376,16 @@ if ($path -notlike "*C:\DSTools*") {
         btn.innerText = "Copied!";
         setTimeout(() => btn.innerText = orig, 1500);
       });
+    }
+    async function downloadPs1(e) {
+      e.preventDefault();
+      const res = await fetch("DSTools.ps1");
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "DSTools.ps1";
+      a.click();
+      URL.revokeObjectURL(a.href);
     }
   </script>
 </body>
