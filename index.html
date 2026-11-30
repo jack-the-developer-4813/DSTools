@@ -3,392 +3,551 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DSTools v1.2 — Sony DualSense Bluetooth HID Suite for PowerShell</title>
+  <title>DSTools v1.3 — Bare-Metal DualSense &amp; Edge Bluetooth HID Suite</title>
+  <meta name="description" content="Zero-dependency PowerShell 7+ and C# P/Invoke hardware suite for Sony PS5 DualSense & DualSense Edge over native Bluetooth 0x31 HID reports." />
   <style>
     :root {
       --bg: #07090e;
       --surface: #0e131f;
-      --surface-2: #141c2e;
-      --border: #1e2942;
-      --cyan: #00fffb;
-      --cyan-dim: rgba(0, 255, 251, 0.14);
-      --blue: #2979ff;
-      --pink: #ff0055;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
-      --mono: "Cascadia Code", "Fira Code", Consolas, Monaco, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --surface-2: #151c2e;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #00f0ff;
+      --accent-rgb: 0, 240, 255;
+      --ps-blue: #2563eb;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --radius: 16px;
+      --mono: "Cascadia Code", "Fira Code", Consolas, monospace;
+      --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
+    html { scroll-behavior: smooth; }
     body {
+      font-family: var(--sans);
       background:
-        radial-gradient(circle at 18% 10%, rgba(0, 255, 251, 0.08), transparent 38%),
-        radial-gradient(circle at 85% 20%, rgba(41, 121, 255, 0.1), transparent 42%),
+        radial-gradient(900px 420px at 50% -80px, rgba(var(--accent-rgb), 0.18), transparent 70%),
         var(--bg);
       color: var(--text);
-      font-family: var(--sans);
       line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
+      transition: background 0.35s ease;
     }
 
-    a { color: var(--cyan); text-decoration: none; }
-    a:hover { text-decoration: underline; }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1140px; margin: 0 auto; padding: 0 22px; }
 
-    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-
+    /* Top Bar */
     header {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 9, 14, 0.78);
       border-bottom: 1px solid var(--border);
-      background: rgba(7, 9, 14, 0.85);
-      backdrop-filter: blur(12px);
-      position: sticky;
-      top: 0;
-      z-index: 50;
     }
-
     .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 64px;
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px; gap: 16px;
     }
-
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; }
-
-    .lightbar-dot {
-      width: 12px; height: 12px; border-radius: 50%;
-      background: var(--cyan);
-      box-shadow: 0 0 14px var(--cyan);
-      animation: pulseGlow 3s infinite alternate;
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 800; letter-spacing: -0.02em; font-size: 1.08rem;
     }
-
-    @keyframes pulseGlow {
-      0% { background: var(--cyan); box-shadow: 0 0 12px var(--cyan); }
-      50% { background: var(--blue); box-shadow: 0 0 14px var(--blue); }
-      100% { background: var(--pink); box-shadow: 0 0 14px var(--pink); }
+    .brand-dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 14px var(--accent);
+      transition: background 0.25s, box-shadow 0.25s;
     }
-    .nav-links { display: flex; gap: 24px; font-size: 0.92rem; }
-    .nav-links a { color: var(--muted); transition: color 0.15s; }
-    .nav-links a:hover { color: var(--text); text-decoration: none; }
-
-    .hero {
-      padding: 76px 0 56px;
-      display: grid;
-      grid-template-columns: 1.1fr 0.9fr;
-      gap: 40px;
-      align-items: center;
+    .nav-links { display: flex; gap: 22px; color: var(--muted); font-size: 0.92rem; }
+    .nav-links a:hover { color: var(--text); }
+    .nav-cta {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(var(--accent-rgb), 0.14);
+      border: 1px solid rgba(var(--accent-rgb), 0.45);
+      color: var(--text);
+      padding: 8px 15px; border-radius: 999px;
+      font-size: 0.86rem; font-weight: 600;
+      transition: 0.2s;
     }
+    .nav-cta:hover { background: rgba(var(--accent-rgb), 0.25); transform: translateY(-1px); }
 
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      color: var(--cyan);
-      background: var(--cyan-dim);
-      border: 1px solid rgba(0, 255, 251, 0.3);
-      padding: 4px 12px;
-      border-radius: 999px;
-      margin-bottom: 18px;
+    /* Hero */
+    .hero { padding: 68px 0 42px; text-align: center; }
+    .chip-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    .chip {
+      font-family: var(--mono); font-size: 0.76rem; color: var(--muted);
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 5px 12px; border-radius: 999px;
     }
-
+    .chip strong { color: var(--accent); font-weight: 600; }
     h1 {
-      font-size: clamp(2.2rem, 4vw, 3.2rem);
-      line-height: 1.12;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      margin-bottom: 16px;
+      font-size: clamp(2.2rem, 5vw, 3.65rem);
+      font-weight: 850; letter-spacing: -0.035em; line-height: 1.1;
+      max-width: 820px; margin: 0 auto 16px;
+    }
+    .hero p {
+      color: var(--muted); font-size: 1.12rem;
+      max-width: 660px; margin: 0 auto 28px;
+    }
+    .hero-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; }
+    .btn-primary {
+      background: var(--accent); color: #041017;
+      font-weight: 750; padding: 13px 24px; border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(var(--accent-rgb), 0.28);
+      transition: 0.2s;
+    }
+    .btn-primary:hover { transform: translateY(-2px); filter: brightness(1.06); }
+    .btn-ghost {
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); font-weight: 600; padding: 13px 22px; border-radius: 12px;
+      transition: 0.2s;
+    }
+    .btn-ghost:hover { border-color: rgba(var(--accent-rgb), 0.5); }
+
+    /* Interactive Lightbar Simulator Strip */
+    .lightbar-sim {
+      margin: 34px auto 0; max-width: 720px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px 20px;
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 14px;
+    }
+    .sim-label { font-family: var(--mono); font-size: 0.82rem; color: var(--muted); text-align: left; }
+    .sim-label span { color: var(--accent); font-weight: 700; }
+    .swatches { display: flex; align-items: center; gap: 9px; }
+    .swatch {
+      width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.22);
+      cursor: pointer; transition: transform 0.15s;
+    }
+    .swatch:hover { transform: scale(1.18); }
+    /* Interactive Terminal Showcase */
+    .term-shell {
+      margin: 34px auto 0; max-width: 880px; text-align: left;
+      background: #0a0e17; border: 1px solid rgba(var(--accent-rgb), 0.3);
+      border-radius: 18px; overflow: hidden;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 40px rgba(var(--accent-rgb), 0.08);
+    }
+    .term-top {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 16px; background: #111726; border-bottom: 1px solid var(--border);
+      flex-wrap: wrap; gap: 10px;
+    }
+    .dots { display: flex; gap: 7px; }
+    .dots i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+    .dots i:nth-child(1) { background: #ef4444; }
+    .dots i:nth-child(2) { background: #f59e0b; }
+    .dots i:nth-child(3) { background: #10b981; }
+    .term-tabs { display: flex; gap: 6px; }
+    .term-tab {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      font-family: var(--mono); font-size: 0.78rem; padding: 4px 10px; border-radius: 8px;
+      cursor: pointer; transition: 0.15s;
+    }
+    .term-tab.active {
+      background: rgba(var(--accent-rgb), 0.15);
+      border-color: rgba(var(--accent-rgb), 0.45);
+      color: var(--text);
+    }
+    .term-body {
+      padding: 20px 22px; font-family: var(--mono); font-size: 0.85rem;
+      line-height: 1.65; overflow-x: auto; white-space: pre;
+    }
+    .c-mag { color: #e879f9; font-weight: 700; }
+    .c-ok  { color: #34d399; }
+    .c-wrn { color: #fbbf24; }
+    .c-cyn { color: #38bdf8; }
+    .c-dim { color: #64748b; }
+
+    /* Sections & Bento Grid */
+    section { padding: 64px 0; }
+    .sec-head { margin-bottom: 28px; }
+    .sec-kicker {
+      font-family: var(--mono); font-size: 0.78rem; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--accent); margin-bottom: 6px;
+    }
+    .sec-head h2 { font-size: clamp(1.6rem, 3vw, 2.25rem); letter-spacing: -0.025em; }
+    .sec-head p { color: var(--muted); max-width: 640px; margin-top: 6px; }
+
+    .bento {
+      display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 24px;
+      transition: border-color 0.2s, transform 0.2s;
+    }
+    .card:hover { border-color: rgba(var(--accent-rgb), 0.4); transform: translateY(-2px); }
+    .span-6 { grid-column: span 6; }
+    .span-4 { grid-column: span 4; }
+    .span-8 { grid-column: span 8; }
+    .span-12 { grid-column: span 12; }
+    .card-tag {
+      display: inline-block; font-family: var(--mono); font-size: 0.72rem;
+      color: var(--accent); background: rgba(var(--accent-rgb), 0.1);
+      padding: 3px 9px; border-radius: 6px; margin-bottom: 12px;
+    }
+    .card h3 { font-size: 1.15rem; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 0.94rem; }
+
+    /* Setup Code Blocks */
+    .code-box {
+      margin-top: 14px; background: #080b12; border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-family: var(--mono); font-size: 0.83rem; overflow-x: auto;
+    }
+    .copy-btn {
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      font-family: var(--mono); font-size: 0.75rem; padding: 5px 10px; border-radius: 8px;
+      cursor: pointer; flex-shrink: 0;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Filterable Command Explorer */
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .filter-btn {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      font-family: var(--mono); font-size: 0.8rem; padding: 7px 14px; border-radius: 999px;
+      cursor: pointer; transition: 0.15s;
+    }
+    .filter-btn.active, .filter-btn:hover {
+      background: rgba(var(--accent-rgb), 0.14);
+      border-color: rgba(var(--accent-rgb), 0.5);
+      color: var(--text);
+    }
+    .cmd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+    .cmd-item {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+    }
+    .cmd-item.hidden { display: none; }
+    .cmd-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cmd-name { font-family: var(--mono); font-weight: 700; color: var(--accent); font-size: 0.94rem; }
+    .cmd-cat { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); text-transform: uppercase; }
+    .cmd-desc { color: var(--muted); font-size: 0.9rem; }
+    .cmd-ex {
+      font-family: var(--mono); font-size: 0.78rem; color: #cbd5e1;
+      background: #080b12; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
     }
 
-    h1 span {
-      background: linear-gradient(90deg, var(--cyan), #6ea8ff);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+    footer {
+      border-top: 1px solid var(--border); padding: 34px 0 48px;
+      color: var(--muted); font-size: 0.88rem;
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 14px;
     }
 
-    .subtitle { color: var(--muted); font-size: 1.08rem; margin-bottom: 28px; max-width: 540px; }
-
-    .dl-group { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 18px; }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      padding: 13px 22px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.96rem;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: transform 0.12s, box-shadow 0.15s;
+    @media (max-width: 860px) {
+      .span-6, .span-4, .span-8 { grid-column: span 12; }
+      .nav-links { display: none; }
     }
-
-    .btn:hover { transform: translateY(-1px); text-decoration: none; }
-    .btn-primary { background: var(--cyan); color: #031014; box-shadow: 0 0 24px rgba(0, 255, 251, 0.25); }
-    .btn-primary:hover { box-shadow: 0 0 32px rgba(0, 255, 251, 0.45); }
-    .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
-    .btn-secondary:hover { border-color: var(--cyan); }
-
-    .meta-specs { display: flex; flex-wrap: wrap; gap: 16px; font-family: var(--mono); font-size: 0.78rem; color: var(--muted); }
-    .terminal {
-      background: #06080d;
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
-    }
-
-    .term-bar {
-      background: var(--surface);
-      padding: 10px 14px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      color: var(--muted);
-    }
-
-    .dots { display: flex; gap: 6px; }
-    .dots span { width: 10px; height: 10px; border-radius: 50%; }
-    .dots span:nth-child(1) { background: #ff5f56; }
-    .dots span:nth-child(2) { background: #ffbd2e; }
-    .dots span:nth-child(3) { background: #27c93f; }
-
-    .term-body { padding: 18px; font-family: var(--mono); font-size: 0.82rem; line-height: 1.55; color: #cdd9e5; overflow-x: auto; }
-    .t-prompt { color: var(--cyan); }
-    .t-mag { color: #e879f9; font-weight: 700; }
-    .t-grn { color: #4ade80; }
-    .t-cyn { color: #38bdf8; }
-    .t-dim { color: #64748b; }
-
-    section { padding: 54px 0; border-top: 1px solid var(--border); }
-    h2 { font-size: 1.65rem; margin-bottom: 10px; letter-spacing: -0.01em; }
-    .section-desc { color: var(--muted); margin-bottom: 28px; }
-
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
-    .card h3 { font-size: 1.05rem; margin-bottom: 8px; }
-    .card p { color: var(--muted); font-size: 0.92rem; }
-    .tag { display: inline-block; font-family: var(--mono); font-size: 0.72rem; color: var(--cyan); background: var(--cyan-dim); padding: 2px 8px; border-radius: 5px; margin-bottom: 10px; }
-
-    .install-steps { display: grid; gap: 16px; }
-    .code-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
-    .code-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
-    .copy-btn { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 0.75rem; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
-    .copy-btn:hover { border-color: var(--cyan); color: var(--cyan); }
-    pre { font-family: var(--mono); font-size: 0.85rem; color: #e2e8f0; overflow-x: auto; }
-
-    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.9rem; }
-    th, td { padding: 13px 16px; border-bottom: 1px solid var(--border); }
-    th { background: var(--surface-2); color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
-    tr:last-child td { border-bottom: none; }
-    code { font-family: var(--mono); font-size: 0.84rem; color: var(--cyan); background: rgba(0, 255, 251, 0.07); padding: 2px 6px; border-radius: 4px; }
-
-    footer { border-top: 1px solid var(--border); padding: 36px 0; text-align: center; color: var(--muted); font-size: 0.86rem; }
-    @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 48px; } .nav-links { display: none; } }
   </style>
 </head>
 <body>
-
   <header>
-    <div class="container nav">
-      <div class="brand">
-        <span class="lightbar-dot"></span>
-        <span>DSTools <span style="color:var(--muted);font-weight:400;">v1.2</span></span>
-      </div>
+    <div class="wrap nav">
+      <a class="brand" href="#">
+        <span class="brand-dot"></span>
+        <span>DSTools <span style="color:var(--muted);font-weight:500;">v1.3</span></span>
+      </a>
       <nav class="nav-links">
-        <a href="#features">Features</a>
-        <a href="#install">Quick Install</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#setup">Quick Setup</a>
         <a href="#commands">Commands</a>
         <a href="#protocol">0x31 Protocol</a>
       </nav>
+      <a class="nav-cta" href="https://github.com/jack-the-developer-4813/DSTools" target="_blank" rel="noopener">
+        GitHub Repo ↗
+      </a>
     </div>
   </header>
 
-  <main class="container">
-    <div class="hero">
-      <div>
-        <div class="badge">VID_054C / PID_0CE6 &bull; Native Bluetooth 0x31 HID</div>
-        <h1>Control Your PS5 DualSense from <span>Pure PowerShell</span></h1>
-        <p class="subtitle">
-          A zero-dependency PowerShell + C# P/Invoke hardware toolkit for adaptive triggers, zero-blink RGB lightbars, 6-axis IMU telemetry, and touchpad utilities—no DS4Windows or drivers required.
-        </p>
+  <main class="wrap">
+    <section class="hero">
+      <div class="chip-row">
+        <span class="chip"><strong>VID_054C</strong> / PID_0CE6 &amp; PID_0DF2</span>
+        <span class="chip">Native Bluetooth <strong>0x31 HID</strong></span>
+        <span class="chip">Zero Drivers • PowerShell 7+ &amp; Inline C#</span>
+      </div>
+      <h1>Direct-to-metal DualSense control from your terminal.</h1>
+      <p>
+        No ViGEmBus, no HidHide, no background bloat. DSTools compiles an inline C# Win32 HID engine on the fly to command lightbars, adaptive triggers, haptics, 6-axis IMU, and touchpad tracking over raw Bluetooth.
+      </p>
+      <div class="hero-actions">
+        <a class="btn-primary" href="https://github.com/jack-the-developer-4813/DSTools/archive/refs/heads/main.zip">
+          ⬇ Download DSTools v1.3 (.zip)
+        </a>
+        <a class="btn-ghost" href="#commands">Explore 16 Cmdlets</a>
+      </div>
 
-        <div class="dl-group">
-          <a class="btn btn-primary" href="https://github.com/jack-the-developer-4813/DSTools/archive/refs/heads/main.zip" download>
-            &#11015; Download DSTools v1.2 (.zip)
-          </a>
-          <a class="btn btn-secondary" href="DSTools.ps1" onclick="downloadPs1(event)">
-            DSTools.ps1 Only
-          </a>
+      <!-- Interactive Lightbar Preview -->
+      <div class="lightbar-sim">
+        <div class="sim-label">
+          Live Lightbar Preview: <span id="simCmd">Set-DSColor "#00F0FF"</span>
         </div>
-
-        <div class="meta-specs">
-          <span>&#10003; Windows 10 / 11</span>
-          <span>&#10003; PowerShell 5.1 &amp; 7+</span>
-          <span>&#10003; Zero External Dependencies</span>
+        <div class="swatches">
+          <button class="swatch" style="background:#00f0ff" onclick="setTheme('#00f0ff','0, 240, 255','#00F0FF')" title="PS5 Cyan"></button>
+          <button class="swatch" style="background:#3b82f6" onclick="setTheme('#3b82f6','59, 130, 246','#3B82F6')" title="Player 1 Blue"></button>
+          <button class="swatch" style="background:#a855f7" onclick="setTheme('#a855f7','168, 85, 247','#A855F7')" title="Astro Violet"></button>
+          <button class="swatch" style="background:#ef4444" onclick="setTheme('#ef4444','239, 68, 68','#EF4444')" title="Siren Red"></button>
+          <button class="swatch" style="background:#10b981" onclick="setTheme('#10b981','16, 185, 129','#10B981')" title="Emerald"></button>
+          <button class="swatch" style="background:#f59e0b" onclick="setTheme('#f59e0b','245, 158, 11','#F59E0B')" title="Overheat Amber"></button>
         </div>
       </div>
 
-      <div class="terminal">
-        <div class="term-bar">
-          <div class="dots"><span></span><span></span><span></span></div>
-          <span>Windows PowerShell — dstools</span>
-          <span>78-byte BT</span>
+      <!-- Interactive 3-Tab Terminal -->
+      <div class="term-shell">
+        <div class="term-top">
+          <div class="dots"><i></i><i></i><i></i></div>
+          <div class="term-tabs">
+            <button class="term-tab active" onclick="showTab(0, this)">1. Smart Bootup</button>
+            <button class="term-tab" onclick="showTab(1, this)">2. Minigun &amp; Triggers</button>
+            <button class="term-tab" onclick="showTab(2, this)">3. Telemetry &amp; Version</button>
+          </div>
         </div>
-        <div class="term-body">
-<div><span class="t-prompt">PS C:\&gt;</span> dstools</div>
-<div class="t-mag">=== DSTools v1.2 (Sysinternals-Style DualSense Suite) ===</div>
-<div>  Set-DSColor '#00FFFB'          <span class="t-dim">-&gt; Electric Cyan lightbar</span></div>
-<div>  Set-DSVibrationTrigger -Hz 15  <span class="t-dim">-&gt; Custom R2 recoil kicks</span></div>
-<div>  Start-DSMinigun                <span class="t-dim">-&gt; Spin-up + heat gauge</span></div>
-<div>  Start-DSRave -Mode Rainbow     <span class="t-dim">-&gt; Zero-blink HSV sweep</span></div>
-<br/>
-<div><span class="t-prompt">PS C:\&gt;</span> Get-DSBattery</div>
-<div class="t-cyn">Battery Status        RawLevel Hex</div>
-<div class="t-cyn">------- ------        -------- ---</div>
-<div>85%     Discharging   8/10     0x08</div>
-<br/>
-<div><span class="t-prompt">PS C:\&gt;</span> Set-DSColor "#00FFFB"</div>
-<div class="t-grn">DSColor -&gt; #00FFFB</div>
-        </div>
-      </div>
-    </div>
-    <section id="features">
-      <h2>Built Direct-to-Metal</h2>
-      <p class="section-desc">Inspired by Sysinternals PsTools—drop it in <code>C:\DSTools</code> and launch from <code>Win + R</code> anywhere.</p>
+        <div class="term-body" id="termView"><span class="c-dim">PS C:\Users\Student&gt;</span> dstools
+<span class="c-wrn">[!] DSTools v1.3 requires PowerShell 7+ (you are running PowerShell 5.1.26100.9818).</span>
+PowerShell 7 is installed! Relaunch DSTools in pwsh now? (Y/N): y
 
-      <div class="grid-3">
-        <div class="card">
-          <div class="tag">0x31 BT REPORTS</div>
-          <h3>Zero-Driver C# HID Engine</h3>
-          <p>Handles Feature Report <code>0x05</code> extended-mode handshakes and IEEE 802.3 CRC32 checksums natively via <code>CreateFile</code> and <code>HidD_GetFeature</code>.</p>
+<span class="c-mag">=== DSTools v1.3 (Sysinternals-Style DualSense Suite) ===</span>
+<span class="c-ok">  [OK] DualSense (PID_0CE6) connected &amp; ready over Bluetooth (0x31 HID). | Battery: 85% (Discharging)</span>
+
+<span class="c-cyn">  Test-DSController</span>                 - Check BT connection, model &amp; wake state
+<span class="c-cyn">  Set-DSColor '#FF00AA'</span>             - Set lightbar via Hex code
+<span class="c-cyn">  Start-DSMinigun</span>                   - Interactive rotary cannon on R2 (Q/Esc/Circle)
+<span class="c-cyn">  Get-DSVersion</span>                     - Show loaded DSTools &amp; PowerShell version
+<span class="c-cyn">  Reset-DS</span>                          - Park motors, stop rumble &amp; restore LEDs</div>
+      </div>
+    </section>
+
+    <!-- Bento Architecture -->
+    <section id="architecture">
+      <div class="sec-head">
+        <div class="sec-kicker">Architecture</div>
+        <h2>Engineered like Sysinternals PsTools.</h2>
+        <p>Drop a single script into <code style="color:var(--accent)">C:\DSTools</code>, add it to PATH, and control your hardware from anywhere.</p>
+      </div>
+      <div class="bento">
+        <div class="card span-6">
+          <span class="card-tag">ZERO DEPENDENCIES</span>
+          <h3>Inline C# P/Invoke Engine</h3>
+          <p>Compiles <code>DSToolsCore</code> in memory via <code>Add-Type</code>, calling <code>CreateFile</code> and <code>HidD_GetFeature</code> directly against <code>\\?\HID#...</code> device interfaces with IEEE 802.3 CRC32 packet signing.</p>
         </div>
-        <div class="card">
-          <div class="tag">L2 &amp; R2 MOTORS</div>
-          <h3>Adaptive Trigger Physics</h3>
-          <p>Dial in custom fire-rate recoil (1–63 Hz), smooth L2 ADS tension, rigid break walls, or the dynamic <code>Start-DSMinigun</code> spin-up loop with LED heat gauge.</p>
+        <div class="card span-6">
+          <span class="card-tag">DUALSENSE &amp; EDGE</span>
+          <h3>Smart Bootup &amp; 5.1 Auto-Handoff</h3>
+          <p>Detects both <strong>DualSense (PID_0CE6)</strong> and <strong>DualSense Edge (PID_0DF2)</strong>, checks wake/battery state on boot, and automatically relaunches or installs PowerShell 7+ if opened in legacy 5.1.</p>
         </div>
-        <div class="card">
-          <div class="tag">LIVE TELEMETRY</div>
-          <h3>Touchpad, IMU &amp; Battery</h3>
-          <p>Turn the 1920&times;1080 touchpad into a wireless trackpad or live HSV color mixer, check exact battery %, and stream 6-axis gyro/accelerometer G-forces.</p>
+        <div class="card span-4">
+          <span class="card-tag">ZERO-BLINK STREAMING</span>
+          <h3>0x08 Unlock -> 0x04 Frames</h3>
+          <p>Unlocks Sony's default Bluetooth LED animation once, then streams raw 78-byte frames so <code>Start-DSRave</code> runs silky-smooth with zero flicker.</p>
+        </div>
+        <div class="card span-4">
+          <span class="card-tag">HARDWARE SAFE</span>
+          <h3>Q / Esc / Circle Auto-Park</h3>
+          <p>Every interactive loop listens for <code>Q</code>, <code>Esc</code>, <code>Ctrl+C</code>, or the <code>Circle</code> button and automatically runs <code>Reset-DS</code> in a <code>finally</code> block to park trigger worm-gears.</p>
+        </div>
+        <div class="card span-4">
+          <span class="card-tag">12-BIT CAPACITIVE</span>
+          <h3>Touchpad Paint &amp; PC Mouse</h3>
+          <p>Unpacks raw <code>1920 × 1080</code> multi-touch coordinates into live HSV lightbar color mixing or full-screen scaled Windows cursor control.</p>
         </div>
       </div>
     </section>
 
-    <section id="install">
-      <h2>30-Second Setup</h2>
-      <p class="section-desc">Pair your DualSense via native Windows Bluetooth, extract to <code>C:\DSTools</code>, and run once:</p>
-
-      <div class="install-steps">
-        <div class="code-box">
-          <div class="code-header">
-            <span>1. Add C:\DSTools to User PATH (enables Win + R &rarr; dstools)</span>
-            <button class="copy-btn" onclick="copyCode('cmd-path', this)">Copy</button>
+    <!-- Quick Setup -->
+    <section id="setup">
+      <div class="sec-head">
+        <div class="sec-kicker">Installation</div>
+        <h2>Up and running in 30 seconds.</h2>
+        <p><strong>Requirement:</strong> Windows 10/11 with <strong>PowerShell 7.0+ (<code>pwsh</code>)</strong> installed (or let DSTools install it via <code>winget</code> on first run).</p>
+      </div>
+      <div class="bento">
+        <div class="card span-6">
+          <span class="card-tag">STEP 1 • GLOBAL PATH</span>
+          <h3>Extract to C:\DSTools &amp; Add to PATH</h3>
+          <p>Enables launching <code>dstools</code> from <code>Win + R</code> or any terminal window.</p>
+          <div class="code-box">
+            <code id="c1">[Environment]::SetEnvironmentVariable("Path", "$env:Path;C:\DSTools", "User")</code>
+            <button class="copy-btn" onclick="copyText('c1', this)">Copy</button>
           </div>
-          <pre id="cmd-path">$path = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($path -notlike "*C:\DSTools*") {
-    [Environment]::SetEnvironmentVariable("Path", "$path;C:\DSTools", "User")
-}</pre>
         </div>
-
-        <div class="code-box">
-          <div class="code-header">
-            <span>2. Load into any PowerShell session (or press Win + R and type dstools)</span>
-            <button class="copy-btn" onclick="copyCode('cmd-run', this)">Copy</button>
+        <div class="card span-6">
+          <span class="card-tag">STEP 2 • DOT-SOURCE</span>
+          <h3>Load Cmdlets Into Current Session</h3>
+          <p>Or simply type <code>dstools</code> via the included <code>dstools.cmd</code> launcher.</p>
+          <div class="code-box">
+            <code id="c2">. C:\DSTools\DSTools.ps1</code>
+            <button class="copy-btn" onclick="copyText('c2', this)">Copy</button>
           </div>
-          <pre id="cmd-run">. C:\DSTools\DSTools.ps1</pre>
         </div>
       </div>
     </section>
-
+    <!-- Filterable Command Explorer -->
     <section id="commands">
-      <h2>Command Reference</h2>
-      <p class="section-desc">Interactive loops exit cleanly when you tap <strong>Circle (O)</strong> on the controller or press <strong>Q / Esc / Ctrl+C</strong>.</p>
+      <div class="sec-head">
+        <div class="sec-kicker">Command Reference</div>
+        <h2>16 PowerShell Cmdlets.</h2>
+        <p>Filter by category or copy any example straight into your <code>pwsh</code> session.</p>
+      </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Command</th>
-              <th>Example / Parameters</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td><code>Set-DSColor</code></td><td><code>-Hex "#00FFFB"</code></td><td>Unlocks boot LED lock and sets 24-bit RGB lightbar color.</td></tr>
-            <tr><td><code>Set-DSMicLed</code></td><td><code>"Off" | "On" | "Pulse"</code></td><td>Controls the orange Mute Mic LED below the PS button.</td></tr>
-            <tr><td><code>Set-DSPlayerLeds</code></td><td><code>-Mask 0x1F</code></td><td>Sets the 5 white player indicator dots under the touchpad.</td></tr>
-            <tr><td><code>Start-DSRave</code></td><td><code>-Mode Rainbow -ms 25</code></td><td>Zero-blink HSV spectrum wave or 6-color strobe with auto-reset.</td></tr>
-            <tr><td><code>Start-DSPolice</code></td><td><code>-ms 750</code></td><td>Wanted-level red/blue emergency lightbar flasher.</td></tr>
-            <tr><td><code>Start-DSLedWave</code></td><td><code>-SpeedMs 250</code></td><td>Continuous inward/outward player indicator LED wave.</td></tr>
-            <tr><td><code>Set-DSTriggers</code></td><td><code>-Preset Weapon -Trigger Both</code></td><td>Applies <code>Off</code>, <code>Rigid</code>, <code>Weapon</code>, or <code>MachineGun</code> trigger modes.</td></tr>
-            <tr><td><code>Set-DSVibrationTrigger</code></td><td><code>-Hz 15 -Strength 3 -StartPos 24</code></td><td>Custom recoil vibration frequency, torque, and pull depth.</td></tr>
-            <tr><td><code>Set-DSAds</code></td><td><code>-Tension 45 -StartPos 16</code></td><td>Sets smooth aiming resistance on <code>L2</code> without overwriting <code>R2</code>.</td></tr>
-            <tr><td><code>Start-DSMinigun</code></td><td><code>-MinHz 4 -MaxHz 63</code></td><td>Ramps R2 kick speed &amp; rumble up while held + LED overheat bar.</td></tr>
-            <tr><td><code>Get-DSBattery</code></td><td><code>Get-DSBattery</code></td><td>Reads byte <code>54</code> (<code>0x36</code>) for exact %, charge status &amp; raw hex.</td></tr>
-            <tr><td><code>Start-DSTrackpad</code></td><td><code>Start-DSTrackpad</code></td><td>Maps 1920&times;1080 touchpad 1:1 to screen (<code>R1</code>=LClick, <code>L1</code>=RClick).</td></tr>
-            <tr><td><code>Start-DSTouchPaint</code></td><td><code>Start-DSTouchPaint</code></td><td>Live touchpad HSV color wheel (<code>X</code>=Hue, <code>Y</code>=Brightness).</td></tr>
-            <tr><td><code>Watch-DSSticks</code></td><td><code>Watch-DSSticks</code></td><td>Live <code>0–255</code> and <code>-1.00</code> to <code>+1.00</code> analog stick drift monitor.</td></tr>
-            <tr><td><code>Watch-DSMotion</code></td><td><code>Watch-DSMotion</code></td><td>Streams live 6-axis gyroscope and 3-axis accelerometer G-forces.</td></tr>
-            <tr><td><code>Reset-DS</code></td><td><code>Reset-DS</code></td><td>Safely parks adaptive trigger motors, stops rumble, and resets LEDs.</td></tr>
-          </tbody>
-        </table>
+      <div class="filter-bar">
+        <button class="filter-btn active" onclick="filterCmds('all', this)">All (16)</button>
+        <button class="filter-btn" onclick="filterCmds('lighting', this)">Lighting &amp; LEDs</button>
+        <button class="filter-btn" onclick="filterCmds('triggers', this)">Triggers &amp; Haptics</button>
+        <button class="filter-btn" onclick="filterCmds('telemetry', this)">Telemetry &amp; Touch</button>
+        <button class="filter-btn" onclick="filterCmds('system', this)">System &amp; Safety</button>
+      </div>
+
+      <div class="cmd-grid" id="cmdGrid">
+        <div class="cmd-item" data-cat="system">
+          <div class="cmd-top"><span class="cmd-name">Test-DSController</span><span class="cmd-cat">System</span></div>
+          <div class="cmd-desc">Checks Bluetooth HID connection, DualSense vs. Edge model, and wake state.</div>
+          <div class="cmd-ex">Test-DSController</div>
+        </div>
+        <div class="cmd-item" data-cat="system">
+          <div class="cmd-top"><span class="cmd-name">Get-DSVersion</span><span class="cmd-cat">System</span></div>
+          <div class="cmd-desc">Returns loaded DSTools version, PowerShell edition, and controller status.</div>
+          <div class="cmd-ex">Get-DSVersion</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Set-DSColor</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Sets the DualSense RGB lightbar using a 6-digit hexadecimal color code.</div>
+          <div class="cmd-ex">Set-DSColor "#00F0FF"</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Set-DSRgb</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Sets the RGB lightbar directly with raw 0–255 red, green, and blue values.</div>
+          <div class="cmd-ex">Set-DSRgb 0 255 128</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Start-DSRave</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Zero-blink Rainbow or Strobe lightbar loop. Press Q, Esc, or Ctrl+C to exit.</div>
+          <div class="cmd-ex">Start-DSRave -ms 25 -Mode Rainbow</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Start-DSPolice</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Alternating red/blue emergency siren flasher with automatic LED reset on exit.</div>
+          <div class="cmd-ex">Start-DSPolice -ms 500</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Set-DSPlayerLeds</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Controls the 5 white player indicator LEDs below the touchpad (0–5).</div>
+          <div class="cmd-ex">Set-DSPlayerLeds 3 -Instant</div>
+        </div>
+        <div class="cmd-item" data-cat="lighting">
+          <div class="cmd-top"><span class="cmd-name">Set-DSMicLed</span><span class="cmd-cat">Lighting</span></div>
+          <div class="cmd-desc">Sets the center orange mute indicator LED to Off, On, or Pulse.</div>
+          <div class="cmd-ex">Set-DSMicLed Pulse</div>
+        </div>
+        <div class="cmd-item" data-cat="triggers">
+          <div class="cmd-top"><span class="cmd-name">Set-DSRumble</span><span class="cmd-cat">Haptics</span></div>
+          <div class="cmd-desc">Fires the left heavy and right light eccentric rumble motors for a set duration.</div>
+          <div class="cmd-ex">Set-DSRumble 200 100 500</div>
+        </div>
+        <div class="cmd-item" data-cat="triggers">
+          <div class="cmd-top"><span class="cmd-name">Set-DSTrigger</span><span class="cmd-cat">Triggers</span></div>
+          <div class="cmd-desc">Configures L2/R2 adaptive trigger modes: Off, Continuous, Section, or MachineGun.</div>
+          <div class="cmd-ex">Set-DSTrigger R2 MachineGun -Frequency 20</div>
+        </div>
+        <div class="cmd-item" data-cat="triggers">
+          <div class="cmd-top"><span class="cmd-name">Start-DSMinigun</span><span class="cmd-cat">Triggers</span></div>
+          <div class="cmd-desc">Interactive rotary cannon on R2 with spin-up recoil, rumble, LED heat &amp; overheat alert.</div>
+          <div class="cmd-ex">Start-DSMinigun</div>
+        </div>
+        <div class="cmd-item" data-cat="telemetry">
+          <div class="cmd-top"><span class="cmd-name">Start-DSTouchPaint</span><span class="cmd-cat">Touch</span></div>
+          <div class="cmd-desc">Maps 1920×1080 capacitive touchpad coordinates into live HSV lightbar colors.</div>
+          <div class="cmd-ex">Start-DSTouchPaint</div>
+        </div>
+        <div class="cmd-item" data-cat="telemetry">
+          <div class="cmd-top"><span class="cmd-name">Start-DSTrackpad</span><span class="cmd-cat">Touch</span></div>
+          <div class="cmd-desc">Turns the DualSense touchpad into a multi-monitor Windows mouse (R1 = Left Click).</div>
+          <div class="cmd-ex">Start-DSTrackpad</div>
+        </div>
+        <div class="cmd-item" data-cat="telemetry">
+          <div class="cmd-top"><span class="cmd-name">Get-DSBattery</span><span class="cmd-cat">Telemetry</span></div>
+          <div class="cmd-desc">Decodes byte 0x36 fuel-gauge telemetry into battery percentage and charging state.</div>
+          <div class="cmd-ex">Get-DSBattery</div>
+        </div>
+        <div class="cmd-item" data-cat="telemetry">
+          <div class="cmd-top"><span class="cmd-name">Watch-DSMotion</span><span class="cmd-cat">Telemetry</span></div>
+          <div class="cmd-desc">Streams live 16-bit 6-axis Gyroscope and Accelerometer readings in real time.</div>
+          <div class="cmd-ex">Watch-DSMotion</div>
+        </div>
+        <div class="cmd-item" data-cat="system">
+          <div class="cmd-top"><span class="cmd-name">Reset-DS</span><span class="cmd-cat">Safety</span></div>
+          <div class="cmd-desc">Parks adaptive trigger worm-gear cams, stops rumble motors, and restores default LEDs.</div>
+          <div class="cmd-ex">Reset-DS</div>
+        </div>
       </div>
     </section>
-
+    <!-- Protocol Notes -->
     <section id="protocol">
-      <h2>Bluetooth 0x31 Protocol Notes</h2>
-      <div class="grid-3">
-        <div class="card">
-          <h3>Bluetooth GUID Filtering</h3>
-          <p>Queries <code>*00001124*054C*0CE6*</code> in the HID registry to target the active wireless interface and ignore offline USB interfaces (<code>MI_03</code>).</p>
+      <div class="sec-head">
+        <div class="sec-kicker">Under the Hood</div>
+        <h2>Bluetooth 0x31 HID Protocol Notes.</h2>
+      </div>
+      <div class="bento">
+        <div class="card span-4">
+          <span class="card-tag">FRAMING &amp; CRC32</span>
+          <h3>78-Byte Signed Reports</h3>
+          <p>Every outgoing Bluetooth output report is prefixed with <code>0x31 0x02</code> and signed at bytes <code>74–77</code> using an IEEE 802.3 CRC32 seeded with <code>0xA2</code>.</p>
         </div>
-        <div class="card">
-          <h3>IEEE 802.3 CRC32</h3>
-          <p>Appends a 4-byte checksum at bytes <code>74–77</code> computed over prefix <code>0xA2</code> + bytes <code>0–73</code> so the DualSense accepts raw BT output packets.</p>
+        <div class="card span-4">
+          <span class="card-tag">DISCOVERY</span>
+          <h3>UUID 00001124 Filtering</h3>
+          <p>Queries <code>HKLM:\SYSTEM\CurrentControlSet\Enum\HID</code> for Bluetooth HID Service UUID <code>00001124</code> and verifies a live <code>CreateFile</code> handle to skip offline devices.</p>
         </div>
-        <div class="card">
+        <div class="card span-4">
+          <span class="card-tag">MOTOR SAFETY</span>
           <h3>Worm-Gear Cam Parking</h3>
-          <p>After setting triggers to <code>Off</code>, squeeze the trigger down once to push the internal worm-gear cam back to its home stop.</p>
+          <p>Sending mode <code>0x00</code> with valid trigger flags drives the internal worm-gear cams back to home rest so triggers never jam after a script exits.</p>
         </div>
       </div>
     </section>
+
+    <footer>
+      <div><strong>DSTools v1.3</strong> • Built by <a href="https://github.com/jack-the-developer-4813/DSTools" style="color:var(--accent)">jack-the-developer-4813</a></div>
+      <div>MIT License • Requires Windows 10/11 &amp; PowerShell 7+</div>
+    </footer>
   </main>
 
-  <footer>
-    <div class="container">
-      DSTools v1.2 &bull; Pure PowerShell + C# P/Invoke DualSense HID Toolkit &bull; Zero External Dependencies
-    </div>
-  </footer>
-
   <script>
-    function copyCode(id, btn) {
-      const text = document.getElementById(id).innerText;
-      navigator.clipboard.writeText(text).then(() => {
-        const orig = btn.innerText;
-        btn.innerText = "Copied!";
-        setTimeout(() => btn.innerText = orig, 1500);
-      });
+    const tabs = [
+      `<span class="c-dim">PS C:\\Users\\Student&gt;</span> dstools\n<span class="c-wrn">[!] DSTools v1.3 requires PowerShell 7+ (you are running PowerShell 5.1.26100.9818).</span>\nPowerShell 7 is installed! Relaunch DSTools in pwsh now? (Y/N): y\n\n<span class="c-mag">=== DSTools v1.3 (Sysinternals-Style DualSense Suite) ===</span>\n<span class="c-ok">  [OK] DualSense (PID_0CE6) connected &amp; ready over Bluetooth (0x31 HID). | Battery: 85% (Discharging)</span>\n\n<span class="c-cyn">  Test-DSController</span>                 - Check BT connection, model &amp; wake state\n<span class="c-cyn">  Set-DSColor '#FF00AA'</span>             - Set lightbar via Hex code\n<span class="c-cyn">  Start-DSMinigun</span>                   - Interactive rotary cannon on R2 (Q/Esc/Circle)\n<span class="c-cyn">  Get-DSVersion</span>                     - Show loaded DSTools &amp; PowerShell version\n<span class="c-cyn">  Reset-DS</span>                          - Park motors, stop rumble &amp; restore LEDs`,
+      `<span class="c-dim">PS C:\\Users\\Student&gt;</span> Set-DSTrigger R2 MachineGun -StartPos 35 -Force 5 -Frequency 24\n<span class="c-wrn">DSTrigger [R2] -&gt; MachineGun (Start=35, End=220, Force=5, Freq=24Hz)</span>\n\n<span class="c-dim">PS C:\\Users\\Student&gt;</span> Start-DSMinigun\n<span class="c-wrn">DSMinigun Armed! Hold R2 to spin up barrels. Press Q, Esc, Ctrl+C, or Circle to exit.</span>\n<span class="c-ok">DSMinigun disarmed -&gt; Motors parked.</span>`,
+      `<span class="c-dim">PS C:\\Users\\Student&gt;</span> Get-DSVersion\n\nVersion PowerShell Controller           Status\n------- ---------- ----------           ------\n1.3     Core 7.7.0 DualSense (PID_0CE6) Connected\n\n<span class="c-dim">PS C:\\Users\\Student&gt;</span> Get-DSBattery\n\nBattery Status      RawHex\n------- ------      ------\n85%     Discharging 0x08`
+    ];
+
+    function showTab(idx, btn) {
+      document.getElementById('termView').innerHTML = tabs.at(idx);
+      document.querySelectorAll('.term-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
     }
-    async function downloadPs1(e) {
-      e.preventDefault();
-      const res = await fetch("DSTools.ps1");
-      const blob = await res.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "DSTools.ps1";
-      a.click();
-      URL.revokeObjectURL(a.href);
+
+    function setTheme(hex, rgb, label) {
+      document.documentElement.style.setProperty('--accent', hex);
+      document.documentElement.style.setProperty('--accent-rgb', rgb);
+      document.getElementById('simCmd').textContent = 'Set-DSColor "' + label + '"';
+    }
+
+    function copyText(id, btn) {
+      const txt = document.getElementById(id).textContent;
+      navigator.clipboard.writeText(txt);
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1400);
+    }
+
+    function filterCmds(cat, btn) {
+      document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.cmd-item').forEach(card => {
+        card.classList.toggle('hidden', cat !== 'all' && card.dataset.cat !== cat);
+      });
     }
   </script>
 </body>
 </html>
-
-
