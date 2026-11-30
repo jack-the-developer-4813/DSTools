@@ -1,16 +1,38 @@
-<#
-.SYNOPSIS
-    DSTools - Sony DualSense Bluetooth HID Toolkit for PowerShell
-    (Inspired by Sysinternals PsTools — zero drivers, pure BT packets)
-#>
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    Write-Host "`n[!] DSTools v1.3 requires PowerShell 7+ (you are running PowerShell $($PSVersionTable.PSVersion))." -ForegroundColor Yellow
+    $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if ($pwsh) {
+        $ans = Read-Host "PowerShell 7 is installed! Relaunch DSTools in pwsh now? (Y/N)"
+        if ($ans -match '^[Yy]') {
+            & $pwsh.Source -NoExit -ExecutionPolicy Bypass -Command ". '$PSCommandPath'"
+        }
+    } else {
+        $ans = Read-Host "PowerShell 7 (pwsh) was not found. Download & install it via winget now? (Y/N)"
+        if ($ans -match '^[Yy]') {
+            winget install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements
+            $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+            if (-not $pwsh -and (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")) {
+                $pwsh = Get-Command "$env:ProgramFiles\PowerShell\7\pwsh.exe"
+            }
+            if ($pwsh) {
+                Write-Host "[OK] PowerShell 7 installed! Launching DSTools..." -ForegroundColor Green
+                & $pwsh.Source -NoExit -ExecutionPolicy Bypass -Command ". '$PSCommandPath'"
+            } else {
+                Write-Host "Installed! Please open a new terminal and run 'pwsh' -> 'dstools'." -ForegroundColor Cyan
+            }
+        }
+    }
+    return
+}
+# ==============================================================================
+# DSTools v1.3 - Sony DualSense & DualSense Edge Bluetooth HID Suite
+# Zero-Dependency Pure PowerShell + C# P/Invoke Hardware Toolkit
+# ==============================================================================
 
-if (-not ("DSToolsCore" -as [type])) {
-    Add-Type -TypeDefinition @"
+$CSharpSource = @"
 using System;
-using System.IO;
-using System.Threading;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 public class DSToolsCore {
@@ -27,610 +49,545 @@ public class DSToolsCore {
     public static extern bool SetCursorPos(int X, int Y);
 
     [DllImport("user32.dll")]
-    public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);
+    public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
 
-    public static uint Crc32(byte[] data, int len) {
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    private static byte[] NewBytes(int len) { return (byte[])Array.CreateInstance(typeof(byte), len); }
+    private static uint[] NewUInts(int len) { return (uint[])Array.CreateInstance(typeof(uint), len); }
+    private static byte Get(byte[] b, int idx) { return b[idx]; }
+    private static void Set(byte[] b, int idx, byte val) { b[idx] = val; }
+
+    private static readonly uint[] CrcTable = NewUInts(256);
+    static DSToolsCore() {
+        for (uint i = 0; i < 256; i++) {
+            uint c = i;
+            for (int k = 0; k < 8; k++) c = ((c & 1) != 0) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);
+            CrcTable[i] = c;
+        }
+    }
+
+    public static uint ComputeCrc32(byte[] data, int length) {
         uint crc = 0xFFFFFFFF;
-        for (int i = 0; i < len; i++) {
-            crc ^= (uint)(byte)data.GetValue(i);
-            for (int j = 0; j < 8; j++)
-                crc = ((crc & 1) != 0) ? (crc >> 1) ^ 0xEDB88320 : (crc >> 1);
-        }
-        return ~crc;
+        for (int i = 0; i < length; i++) crc = CrcTable[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFF;
     }
 
-    public static void WriteBtReport(FileStream fs, byte[] pkt, byte[] crcBuf) {
-        pkt.SetValue((byte)0x31, 0);
-        pkt.SetValue((byte)0x02, 1);
-        crcBuf.SetValue((byte)0xA2, 0);
-        Array.Copy(pkt, 0, crcBuf, 1, 74);
-        uint crc = Crc32(crcBuf, 75);
-        BitConverter.GetBytes(crc).CopyTo(pkt, 74);
-        fs.Write(pkt, 0, 78);
-        fs.Flush();
+    private static byte ClampByte(double v, int min, int max) {
+        if (v < min) return (byte)min;
+        if (v > max) return (byte)max;
+        return (byte)v;
     }
 
-    public static bool SendRawPacket(string path, byte[] pkt, bool wakeFirst) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) return false;
-            if (wakeFirst) {
-                byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-                feat.SetValue((byte)0x05, 0);
-                HidD_GetFeature(handle, feat, 64);
+    private static double ClampDouble(double v, double min, double max) {
+        if (v < min) return min;
+        if (v > max) return max;
+        return v;
+    }
+
+    public static bool HasQuitKey() {
+        try {
+            while (Console.KeyAvailable) {
+                var key = Console.ReadKey(true).Key;
+                if (key == ConsoleKey.Q || key == ConsoleKey.Escape) return true;
             }
-            byte[] crcBuf = (byte[])Array.CreateInstance(typeof(byte), 75);
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                WriteBtReport(fs, pkt, crcBuf);
-            }
-            return true;
-        }
+        } catch { }
+        return false;
     }
 
-    public static bool SetRgb(string path, byte r, byte g, byte b) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+    public static bool SendRawPacket(string devicePath, byte[] pkt, bool releaseLeds) {
+        using (var handle = CreateFile(devicePath, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
             if (handle.IsInvalid) return false;
-            byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-            feat.SetValue((byte)0x05, 0);
+            byte[] feat = NewBytes(64); Set(feat, 0, 0x05);
             HidD_GetFeature(handle, feat, 64);
 
-            byte[] crcBuf = (byte[])Array.CreateInstance(typeof(byte), 75);
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] rel = (byte[])Array.CreateInstance(typeof(byte), 78);
-                rel.SetValue((byte)0x08, 3);
-                rel.SetValue((byte)0x02, 41);
-                rel.SetValue((byte)0x02, 43);
-                WriteBtReport(fs, rel, crcBuf);
-                Thread.Sleep(50);
+            byte[] outBuf = NewBytes(78);
+            Set(outBuf, 0, 0x31); Set(outBuf, 1, 0x02);
+            Array.Copy(pkt, 0, outBuf, 2, 72);
 
-                byte[] col = (byte[])Array.CreateInstance(typeof(byte), 78);
-                col.SetValue((byte)0x04, 3);
-                col.SetValue(r, 46);
-                col.SetValue(g, 47);
-                col.SetValue(b, 48);
-                WriteBtReport(fs, col, crcBuf);
+            if (releaseLeds) {
+                byte[] unlock = NewBytes(78);
+                Set(unlock, 0, 0x31); Set(unlock, 1, 0x02); Set(unlock, 2, 0x08);
+                byte[] uCrc = NewBytes(75); Set(uCrc, 0, 0xA2);
+                Array.Copy(unlock, 0, uCrc, 1, 74);
+                uint uc = ComputeCrc32(uCrc, 75);
+                Set(unlock, 74, (byte)(uc & 0xFF)); Set(unlock, 75, (byte)((uc >> 8) & 0xFF));
+                Set(unlock, 76, (byte)((uc >> 16) & 0xFF)); Set(unlock, 77, (byte)((uc >> 24) & 0xFF));
+                using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                    fs.Write(unlock, 0, 78); fs.Flush();
+                }
+                Thread.Sleep(15);
+            }
+
+            byte[] crcBuf = NewBytes(75); Set(crcBuf, 0, 0xA2);
+            Array.Copy(outBuf, 0, crcBuf, 1, 74);
+            uint crc = ComputeCrc32(crcBuf, 75);
+            Set(outBuf, 74, (byte)(crc & 0xFF)); Set(outBuf, 75, (byte)((crc >> 8) & 0xFF));
+            Set(outBuf, 76, (byte)((crc >> 16) & 0xFF)); Set(outBuf, 77, (byte)((crc >> 24) & 0xFF));
+
+            using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                fs.Write(outBuf, 0, 78); fs.Flush();
             }
             return true;
         }
     }
 
-    public static byte[] ReadSinglePacket(string path) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+    public static bool SetRgb(string devicePath, byte r, byte g, byte b) {
+        byte[] pkt = NewBytes(72);
+        Set(pkt, 1, 0x04); Set(pkt, 44, r); Set(pkt, 45, g); Set(pkt, 46, b);
+        return SendRawPacket(devicePath, pkt, true);
+    }
+
+    public static bool SetTrigger(string devicePath, string side, byte mode, byte p1, byte p2, byte p3, byte p4, byte p5, byte p6) {
+        byte[] pkt = NewBytes(72);
+        int offset = (side.ToUpper() == "L2") ? 22 : 11;
+        Set(pkt, 0, (byte)((side.ToUpper() == "L2") ? 0x08 : 0x04));
+        Set(pkt, offset, mode); Set(pkt, offset + 1, p1); Set(pkt, offset + 2, p2);
+        Set(pkt, offset + 3, p3); Set(pkt, offset + 4, p4); Set(pkt, offset + 5, p5); Set(pkt, offset + 6, p6);
+        return SendRawPacket(devicePath, pkt, false);
+    }
+
+    public static byte[] ReadSinglePacket(string devicePath) {
+        using (var handle = CreateFile(devicePath, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
             if (handle.IsInvalid) return null;
-            byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-            feat.SetValue((byte)0x05, 0);
+            byte[] feat = NewBytes(64); Set(feat, 0, 0x05);
             HidD_GetFeature(handle, feat, 64);
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] buf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                int read = fs.Read(buf, 0, 78);
-                return (read >= 55) ? buf : null;
+            using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                byte[] inBuf = NewBytes(78);
+                int read = fs.Read(inBuf, 0, 78);
+                return (read >= 56) ? inBuf : null;
             }
         }
     }
-    private static void HsvToRgb(double h, double s, double v, out byte r, out byte g, out byte b) {
-        double c = v * s;
-        double x = c * (1.0 - Math.Abs(((h / 60.0) % 2.0) - 1.0));
-        double m = v - c;
-        double r1 = 0, g1 = 0, b1 = 0;
-        if (h < 60)       { r1 = c; g1 = x; b1 = 0; }
-        else if (h < 120) { r1 = x; g1 = c; b1 = 0; }
-        else if (h < 180) { r1 = 0; g1 = c; b1 = x; }
-        else if (h < 240) { r1 = 0; g1 = x; b1 = c; }
-        else if (h < 300) { r1 = x; g1 = 0; b1 = c; }
-        else              { r1 = c; g1 = 0; b1 = x; }
-        r = (byte)Math.Round((r1 + m) * 255.0);
-        g = (byte)Math.Round((g1 + m) * 255.0);
-        b = (byte)Math.Round((b1 + m) * 255.0);
-    }
-
-    public static void RunLedWave(string path, int speedMs) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] outPkt = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] crcBuf = (byte[])Array.CreateInstance(typeof(byte), 75);
-                byte[] frames = new byte[] { 0x21, 0x22, 0x24, 0x22 };
-
-                int idx = 0;
-                Stopwatch sw = Stopwatch.StartNew();
-                double nextTick = 0.0;
-                double intervalSec = Math.Max(20, speedMs) / 1000.0;
-
-                Console.WriteLine("DSLedWave LIVE (" + speedMs + " ms) — [Circle (O)] or [Q] to exit.");
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
+    public static void RunTrackpad(string devicePath) {
+        using (var handle = CreateFile(devicePath, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (handle.IsInvalid) return;
+            byte[] feat = NewBytes(64); Set(feat, 0, 0x05);
+            HidD_GetFeature(handle, feat, 64);
+            int screenW = Math.Max(1, GetSystemMetrics(0));
+            int screenH = Math.Max(1, GetSystemMetrics(1));
+            using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                byte[] inBuf = NewBytes(78);
+                bool wasDown = false;
+                while (!HasQuitKey()) {
+                    int read = fs.Read(inBuf, 0, 78);
+                    if (read < 40) continue;
+                    if ((Get(inBuf, 9) & 0x40) != 0) break;
+                    bool touching = (Get(inBuf, 34) & 0x80) == 0;
+                    if (touching) {
+                        int tx = Get(inBuf, 35) | ((Get(inBuf, 36) & 0x0F) << 8);
+                        int ty = ((Get(inBuf, 36) & 0xF0) >> 4) | (Get(inBuf, 37) << 4);
+                        SetCursorPos((int)((tx / 1920.0) * screenW), (int)((ty / 1080.0) * screenH));
                     }
-                    if (fs.Read(inBuf, 0, 78) >= 10) {
-                        if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
-                    }
-
-                    double now = sw.Elapsed.TotalSeconds;
-                    if (now >= nextTick) {
-                        Array.Clear(outPkt, 0, 78);
-                        outPkt.SetValue((byte)0x10, 3);
-                        outPkt.SetValue((byte)frames.GetValue(idx), 45);
-                        WriteBtReport(fs, outPkt, crcBuf);
-                        idx = (idx + 1) % frames.Length;
-                        nextTick = now + intervalSec;
-                    }
+                    bool isDown = (Get(inBuf, 10) & 0x02) != 0;
+                    if (isDown && !wasDown) mouse_event(0x02, 0, 0, 0, UIntPtr.Zero);
+                    else if (!isDown && wasDown) mouse_event(0x04, 0, 0, 0, UIntPtr.Zero);
+                    wasDown = isDown;
                 }
-                Array.Clear(outPkt, 0, 78);
-                outPkt.SetValue((byte)0x10, 3);
-                outPkt.SetValue((byte)0x20, 45);
-                WriteBtReport(fs, outPkt, crcBuf);
-                Console.WriteLine("DSLedWave stopped.");
             }
         }
     }
 
-    public static void RunMinigun(string path, byte minHz, byte maxHz, byte strength, byte startPos, double rampUpSec, double rampDownSec, byte maxRumble) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-            feat.SetValue((byte)0x05, 0);
+    public static void RunMinigun(string devicePath) {
+        using (var handle = CreateFile(devicePath, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (handle.IsInvalid) return;
+            byte[] feat = NewBytes(64); Set(feat, 0, 0x05);
             HidD_GetFeature(handle, feat, 64);
 
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] outPkt = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] crcBuf = (byte[])Array.CreateInstance(typeof(byte), 75);
+            using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                byte[] unlock = NewBytes(78);
+                Set(unlock, 0, 0x31); Set(unlock, 1, 0x02); Set(unlock, 2, 0x08);
+                byte[] uCrc = NewBytes(75); Set(uCrc, 0, 0xA2);
+                Array.Copy(unlock, 0, uCrc, 1, 74);
+                uint uc = ComputeCrc32(uCrc, 75);
+                Set(unlock, 74, (byte)(uc & 0xFF)); Set(unlock, 75, (byte)((uc >> 8) & 0xFF));
+                Set(unlock, 76, (byte)((uc >> 16) & 0xFF)); Set(unlock, 77, (byte)((uc >> 24) & 0xFF));
+                fs.Write(unlock, 0, 78); fs.Flush();
 
-                outPkt.SetValue((byte)0x08, 3);
-                outPkt.SetValue((byte)0x02, 41);
-                outPkt.SetValue((byte)0x02, 43);
-                WriteBtReport(fs, outPkt, crcBuf);
-                Thread.Sleep(50);
+                byte[] inBuf = NewBytes(78);
+                byte[] outBuf = NewBytes(78);
+                byte[] crcBuf = NewBytes(75);
+                double spin = 0.0;
+                long lastTicks = DateTime.UtcNow.Ticks;
 
-                double range = Math.Max(1.0, (double)(maxHz - minHz));
-                double upRate = range / Math.Max(0.1, rampUpSec);
-                double downRate = range / Math.Max(0.1, rampDownSec);
-                double currentHz = minHz;
-                byte lastSentHz = 255;
-                Stopwatch sw = Stopwatch.StartNew();
-                double lastTime = sw.Elapsed.TotalSeconds;
-                double lastSendTime = 0.0;
+                while (!HasQuitKey()) {
+                    int read = fs.Read(inBuf, 0, 78);
+                    if (read < 50) continue;
+                    if ((Get(inBuf, 9) & 0x40) != 0) break;
 
-                Console.WriteLine("DSMinigun + Haptics + Heat Gauge LIVE (" + rampUpSec + "s up / " + rampDownSec + "s down) — [Circle (O)] or [Q] to exit.");
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    double dt = (nowTicks - lastTicks) / 10000000.0;
+                    lastTicks = nowTicks;
+                    if (dt > 0.1) dt = 0.1;
+
+                    byte r2 = Get(inBuf, 7);
+                    double target = (r2 > 15) ? ((r2 - 15) / 240.0) : 0.0;
+
+                    if (target > spin) spin = Math.Min(target, spin + dt * 0.85);
+                    else spin = Math.Max(0.0, spin - dt * 0.50);
+
+                    Array.Clear(outBuf, 0, 78);
+                    Set(outBuf, 0, 0x31); Set(outBuf, 1, 0x02);
+                    Set(outBuf, 2, 0x07); Set(outBuf, 3, 0x15);
+
+                    byte heavyRumble = ClampByte(spin * 235, 0, 255);
+                    byte lightRumble = ClampByte((spin > 0.1) ? (40 + spin * 215) : 0, 0, 255);
+                    Set(outBuf, 4, heavyRumble); Set(outBuf, 5, lightRumble);
+                    Set(outBuf, 40, (spin >= 0.99) ? (byte)0x01 : (byte)0x00);
+
+                    if (spin > 0.05) {
+                        Set(outBuf, 13, 0x06);
+                        Set(outBuf, 14, ClampByte(spin * 7, 1, 7));
+                        Set(outBuf, 15, ClampByte(2 + spin * 6, 2, 8));
+                        Set(outBuf, 16, ClampByte(4 + spin * 58, 4, 63));
+                    } else {
+                        Set(outBuf, 13, 0x00);
                     }
-                    if (fs.Read(inBuf, 0, 78) < 10) continue;
-                    if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
 
-                    double now = sw.Elapsed.TotalSeconds;
-                    double dt = now - lastTime;
-                    lastTime = now;
-                    byte r2 = (byte)inBuf.GetValue(7);
+                    byte pLeds = 0x20;
+                    if (spin > 0.05) pLeds |= 0x01;
+                    if (spin > 0.25) pLeds |= 0x02;
+                    if (spin > 0.50) pLeds |= 0x04;
+                    if (spin > 0.75) pLeds |= 0x08;
+                    if (spin > 0.95) pLeds |= 0x10;
+                    Set(outBuf, 45, pLeds);
 
-                    currentHz = (r2 > 25)
-                        ? Math.Min((double)maxHz, currentHz + (upRate * dt))
-                        : Math.Max((double)minHz, currentHz - (downRate * dt));
-
-                    byte targetHz = (r2 > 25 || currentHz > (minHz + 0.5)) ? (byte)Math.Round(currentHz) : (byte)0;
-                    bool keepAlive = (targetHz > 0) && ((now - lastSendTime) >= 0.25);
-                    if (targetHz != lastSentHz || keepAlive) {
-                        Array.Clear(outPkt, 0, 78);
-                        outPkt.SetValue((byte)0x07, 2); // 0x01 (Rumble1) | 0x02 (Rumble2) | 0x04 (R2 Trigger)
-                        outPkt.SetValue((byte)0x15, 3); // 0x01 (Mic LED) | 0x04 (Lightbar) | 0x10 (Player LEDs)
-                        byte red = 0;
-                        byte rumble = 0;
-                        byte ledMask = 0x20;
-                        byte micLed = 0;
-                        int pct = 0;
-
-                        if (targetHz > 0) {
-                            double ratio = Math.Clamp((currentHz - minHz) / range, 0.0, 1.0);
-                            pct = (int)Math.Round(ratio * 100.0);
-                            rumble = (byte)Math.Round(ratio * maxRumble);
-                            red = (byte)Math.Round(ratio * 255.0);
-
-                            if (ratio >= 0.99)      micLed = 1; // 100% OVERHEAT -> Orange Mic LED ON
-
-                            if (ratio >= 0.75)      ledMask = 0x23;
-                            else if (ratio >= 0.50) ledMask = 0x25;
-                            else if (ratio >= 0.25) ledMask = 0x22;
-                            else if (ratio >= 0.01) ledMask = 0x24;
-
-                            outPkt.SetValue(rumble, 4);
-                            outPkt.SetValue(rumble, 5);
-                            outPkt.SetValue((byte)0x06, 12);
-                            outPkt.SetValue(targetHz, 13);
-                            outPkt.SetValue(strength, 14);
-                            outPkt.SetValue(startPos, 15);
-                            outPkt.SetValue(red, 46);
-                        }
-                        outPkt.SetValue(micLed, 10);           // Mic Mute LED (100% overheat warning)
-                        outPkt.SetValue(ledMask, 45);          // Player LED heat gauge
-                        WriteBtReport(fs, outPkt, crcBuf);
-                        lastSentHz = targetHz;
-                        lastSendTime = now;
-                        Console.Write("\rR2: " + r2.ToString().PadLeft(3) + " | " + targetHz.ToString().PadLeft(3) + " Hz | Heat: " + pct.ToString().PadLeft(3) + "% (#" + red.ToString("X2") + "0000)   ");
+                    if (spin >= 0.99) {
+                        Set(outBuf, 46, 255); Set(outBuf, 47, 45); Set(outBuf, 48, 0);
+                    } else {
+                        Set(outBuf, 46, ClampByte(spin * 255, 0, 255));
+                        Set(outBuf, 47, ClampByte((1.0 - spin) * 180, 0, 255));
+                        Set(outBuf, 48, ClampByte((1.0 - spin) * 255, 0, 255));
                     }
+
+                    Set(crcBuf, 0, 0xA2);
+                    Array.Copy(outBuf, 0, crcBuf, 1, 74);
+                    uint crc = ComputeCrc32(crcBuf, 75);
+                    Set(outBuf, 74, (byte)(crc & 0xFF)); Set(outBuf, 75, (byte)((crc >> 8) & 0xFF));
+                    Set(outBuf, 76, (byte)((crc >> 16) & 0xFF)); Set(outBuf, 77, (byte)((crc >> 24) & 0xFF));
+
+                    fs.Write(outBuf, 0, 78); fs.Flush();
                 }
-                Array.Clear(outPkt, 0, 78);
-                outPkt.SetValue((byte)0x07, 2);
-                outPkt.SetValue((byte)0x15, 3);
-                outPkt.SetValue((byte)0x00, 10);
-                outPkt.SetValue((byte)0x20, 45);
-                WriteBtReport(fs, outPkt, crcBuf);
-                Console.WriteLine("\nDSMinigun stopped.");
             }
         }
     }
-
-    public static void RunTouchPaint(string path) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-            feat.SetValue((byte)0x05, 0);
+    public static void RunTouchPaint(string devicePath) {
+        using (var handle = CreateFile(devicePath, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (handle.IsInvalid) return;
+            byte[] feat = NewBytes(64); Set(feat, 0, 0x05);
             HidD_GetFeature(handle, feat, 64);
 
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] outPkt = (byte[])Array.CreateInstance(typeof(byte), 78);
-                byte[] crcBuf = (byte[])Array.CreateInstance(typeof(byte), 75);
+            using (var fs = new System.IO.FileStream(handle, System.IO.FileAccess.ReadWrite, 78, false)) {
+                byte[] unlock = NewBytes(78);
+                Set(unlock, 0, 0x31); Set(unlock, 1, 0x02); Set(unlock, 2, 0x08);
+                byte[] uCrc = NewBytes(75); Set(uCrc, 0, 0xA2);
+                Array.Copy(unlock, 0, uCrc, 1, 74);
+                uint uc = ComputeCrc32(uCrc, 75);
+                Set(unlock, 74, (byte)(uc & 0xFF)); Set(unlock, 75, (byte)((uc >> 8) & 0xFF));
+                Set(unlock, 76, (byte)((uc >> 16) & 0xFF)); Set(unlock, 77, (byte)((uc >> 24) & 0xFF));
+                fs.Write(unlock, 0, 78); fs.Flush();
 
-                outPkt.SetValue((byte)0x08, 3);
-                outPkt.SetValue((byte)0x02, 41);
-                outPkt.SetValue((byte)0x02, 43);
-                WriteBtReport(fs, outPkt, crcBuf);
-                Thread.Sleep(50);
+                byte[] inBuf = NewBytes(78);
+                byte[] outBuf = NewBytes(78);
+                byte[] crcBuf = NewBytes(75);
+                byte lastR = 0, lastG = 120, lastB = 255;
 
-                Console.WriteLine("DSTouchPaint LIVE — Drag finger on touchpad | [Circle (O)] or [Q] to exit.");
-                byte lastR = 255, lastG = 255, lastB = 255;
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
+                while (!HasQuitKey()) {
+                    int read = fs.Read(inBuf, 0, 78);
+                    if (read < 40) continue;
+                    if ((Get(inBuf, 9) & 0x40) != 0) break;
+
+                    bool touching = (Get(inBuf, 34) & 0x80) == 0;
+                    if (touching) {
+                        int tx = Get(inBuf, 35) | ((Get(inBuf, 36) & 0x0F) << 8);
+                        int ty = ((Get(inBuf, 36) & 0xF0) >> 4) | (Get(inBuf, 37) << 4);
+                        double hue = ClampDouble((tx / 1920.0) * 360.0, 0.0, 360.0);
+                        double val = ClampDouble(1.0 - (ty / 1080.0) * 0.85, 0.15, 1.0);
+
+                        double c = val;
+                        double x = c * (1.0 - Math.Abs((hue / 60.0) % 2.0 - 1.0));
+                        double r1 = 0, g1 = 0, b1 = 0;
+                        if (hue < 60) { r1 = c; g1 = x; }
+                        else if (hue < 120) { r1 = x; g1 = c; }
+                        else if (hue < 180) { g1 = c; b1 = x; }
+                        else if (hue < 240) { g1 = x; b1 = c; }
+                        else if (hue < 300) { r1 = x; b1 = c; }
+                        else { r1 = c; b1 = x; }
+
+                        lastR = (byte)(r1 * 255); lastG = (byte)(g1 * 255); lastB = (byte)(b1 * 255);
                     }
-                    if (fs.Read(inBuf, 0, 78) < 40) continue;
-                    if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
 
-                    if (((byte)inBuf.GetValue(34) & 0x80) == 0) {
-                        byte b35 = (byte)inBuf.GetValue(35);
-                        byte b36 = (byte)inBuf.GetValue(36);
-                        byte b37 = (byte)inBuf.GetValue(37);
-                        int x = b35 | ((b36 & 0x0F) << 8);
-                        int y = ((b36 >> 4) & 0x0F) | (b37 << 4);
-                        byte r, g, b;
-                        HsvToRgb(Math.Clamp((x / 1919.0) * 360.0, 0.0, 359.9), 1.0, Math.Clamp(1.0 - (y / 1079.0) * 0.90, 0.10, 1.0), out r, out g, out b);
-                        if (r != lastR || g != lastG || b != lastB) {
-                            Array.Clear(outPkt, 0, 78);
-                            outPkt.SetValue((byte)0x04, 3);
-                            outPkt.SetValue(r, 46); outPkt.SetValue(g, 47); outPkt.SetValue(b, 48);
-                            WriteBtReport(fs, outPkt, crcBuf);
-                            lastR = r; lastG = g; lastB = b;
-                            Console.Write("\rTouch X:" + x.ToString().PadLeft(4) + " Y:" + y.ToString().PadLeft(4) + " -> #" + r.ToString("X2") + g.ToString("X2") + b.ToString("X2") + "   ");
-                        }
-                    }
+                    Array.Clear(outBuf, 0, 78);
+                    Set(outBuf, 0, 0x31); Set(outBuf, 1, 0x02);
+                    Set(outBuf, 2, 0x03); Set(outBuf, 3, 0x04);
+                    Set(outBuf, 4, touching ? (byte)25 : (byte)0);
+                    Set(outBuf, 5, touching ? (byte)45 : (byte)0);
+                    Set(outBuf, 46, lastR); Set(outBuf, 47, lastG); Set(outBuf, 48, lastB);
+
+                    Set(crcBuf, 0, 0xA2);
+                    Array.Copy(outBuf, 0, crcBuf, 1, 74);
+                    uint crc = ComputeCrc32(crcBuf, 75);
+                    Set(outBuf, 74, (byte)(crc & 0xFF)); Set(outBuf, 75, (byte)((crc >> 8) & 0xFF));
+                    Set(outBuf, 76, (byte)((crc >> 16) & 0xFF)); Set(outBuf, 77, (byte)((crc >> 24) & 0xFF));
+
+                    fs.Write(outBuf, 0, 78); fs.Flush();
                 }
-                Console.WriteLine("\nDSTouchPaint closed.");
-            }
-        }
-    }
-
-    public static void RunTrackpad(string path) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                bool lastR1 = false, lastL1 = false;
-                Console.WriteLine("DSTrackpad LIVE (1:1 1920x1080) — R1=LClick | L1=RClick | [Circle (O)] or [Q] to exit.");
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
-                    }
-                    if (fs.Read(inBuf, 0, 78) < 40) continue;
-                    if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
-
-                    if (((byte)inBuf.GetValue(34) & 0x80) == 0) {
-                        byte b35 = (byte)inBuf.GetValue(35);
-                        byte b36 = (byte)inBuf.GetValue(36);
-                        byte b37 = (byte)inBuf.GetValue(37);
-                        SetCursorPos(b35 | ((b36 & 0x0F) << 8), ((b36 >> 4) & 0x0F) | (b37 << 4));
-                    }
-                    byte sh = (byte)inBuf.GetValue(10);
-                    bool r1 = (sh & 0x02) != 0, l1 = (sh & 0x01) != 0;
-                    if (r1 && !lastR1) mouse_event(0x0002, 0, 0, 0, 0);
-                    if (!r1 && lastR1) mouse_event(0x0004, 0, 0, 0, 0);
-                    if (l1 && !lastL1) mouse_event(0x0008, 0, 0, 0, 0);
-                    if (!l1 && lastL1) mouse_event(0x0010, 0, 0, 0, 0);
-                    lastR1 = r1; lastL1 = l1;
-                }
-                Console.WriteLine("DSTrackpad closed.");
-            }
-        }
-    }
-    public static void RunStickMonitor(string path) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                Console.WriteLine("DSSticks LIVE (Center = 128) — [Circle (O)] or [Q] to exit.");
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
-                    }
-                    if (fs.Read(inBuf, 0, 78) < 10) continue;
-                    if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
-
-                    byte lx = (byte)inBuf.GetValue(2), ly = (byte)inBuf.GetValue(3);
-                    byte rx = (byte)inBuf.GetValue(4), ry = (byte)inBuf.GetValue(5);
-                    Console.Write(string.Format("\rL-Stick: ({0,3},{1,3}) [{2:+0.00;-0.00; 0.00},{3:+0.00;-0.00; 0.00}] | R-Stick: ({4,3},{5,3}) [{6:+0.00;-0.00; 0.00},{7:+0.00;-0.00; 0.00}]   ",
-                        lx, ly, (lx-128)/127.0, (ly-128)/127.0, rx, ry, (rx-128)/127.0, (ry-128)/127.0));
-                }
-                Console.WriteLine("\nDSSticks closed.");
-            }
-        }
-    }
-    public static void WatchMotion(string path) {
-        using (var handle = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            if (handle.IsInvalid) { Console.WriteLine("DualSense asleep — tap PS button!"); return; }
-            byte[] feat = (byte[])Array.CreateInstance(typeof(byte), 64);
-            feat.SetValue((byte)0x05, 0);
-            HidD_GetFeature(handle, feat, 64);
-
-            using (var fs = new FileStream(handle, FileAccess.ReadWrite, 78, false)) {
-                byte[] inBuf = (byte[])Array.CreateInstance(typeof(byte), 78);
-                Console.WriteLine("DSMotion LIVE (6-Axis Gyro & Accel) — [Circle (O)] or [Q] to exit.");
-                while (true) {
-                    if (Console.KeyAvailable) {
-                        var k = Console.ReadKey(true).Key;
-                        if (k == ConsoleKey.Q || k == ConsoleKey.Escape) break;
-                    }
-                    if (fs.Read(inBuf, 0, 78) < 30) continue;
-                    if (((byte)inBuf.GetValue(9) & 0x40) != 0) break;
-
-                    short gx = BitConverter.ToInt16(inBuf, 17);
-                    short gy = BitConverter.ToInt16(inBuf, 19);
-                    short gz = BitConverter.ToInt16(inBuf, 21);
-
-                    short ax = BitConverter.ToInt16(inBuf, 23);
-                    short ay = BitConverter.ToInt16(inBuf, 25);
-                    short az = BitConverter.ToInt16(inBuf, 27);
-
-                    double gForceX = ax / 8192.0;
-                    double gForceY = ay / 8192.0;
-                    double gForceZ = az / 8192.0;
-
-                    Console.Write(
-                        "\rGyro [X:" + gx.ToString().PadLeft(6) + " Y:" + gy.ToString().PadLeft(6) + " Z:" + gz.ToString().PadLeft(6) +
-                        "] | Accel (g) [X:" + gForceX.ToString("+0.00;-0.00; 0.00") +
-                        " Y:" + gForceY.ToString("+0.00;-0.00; 0.00") +
-                        " Z:" + gForceZ.ToString("+0.00;-0.00; 0.00") + "]   "
-                    );
-                }
-                Console.WriteLine("\nDSMotion stopped.");
             }
         }
     }
 }
 "@
+
+if (-not ([System.Management.Automation.PSTypeName]'DSToolsCore').Type) {
+    Add-Type -TypeDefinition $CSharpSource -ErrorAction Stop
+}
+
+# ==============================================================================
+# Core Device Discovery & Bootup Health Check
+# ==============================================================================
+function Get-DSDeviceInfo {
+    $regDevices = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Enum\HID" -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match "00001124" -and ($_.Name -match "054C" -or $_.Name -match "0CE6" -or $_.Name -match "0DF2") }
+
+    $fallback = $null
+    foreach ($dev in $regDevices) {
+        $leaf = $dev.PSChildName
+        $parent = Split-Path (Split-Path $dev.Name) -Leaf
+        $path = "\\?\HID#$parent#$leaf#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        $isEdge = ($dev.Name -match "0DF2")
+        $model = if ($isEdge) { "DualSense Edge (PID_0DF2)" } else { "DualSense (PID_0CE6)" }
+
+        $handle = [DSToolsCore]::CreateFile($path, [uint32]::Parse('C0000000','HexNumber'), [uint32]3, [IntPtr]::Zero, [uint32]3, [uint32]0, [IntPtr]::Zero)
+        if (-not $handle.IsInvalid) {
+            if ($handle) { $handle.Dispose() }
+            return [PSCustomObject]@{ Path = $path; Model = $model; IsEdge = $isEdge; State = "Connected" }
+        }
+        if ($handle) { $handle.Dispose() }
+        if (-not $fallback) {
+            $fallback = [PSCustomObject]@{ Path = $path; Model = $model; IsEdge = $isEdge; State = "Asleep" }
+        }
+    }
+    return $fallback
 }
 
 function Get-DSPath {
-    $key = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Enum\HID" -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSChildName -like "*00001124*054C*0CE6*" } |
-        Get-ChildItem | Select-Object -First 1
-    if (-not $key) { return $null }
-    return "\\?\" + ($key.Name -replace '^HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Enum\\', '' -replace '\\', '#') + "#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    $info = Get-DSDeviceInfo
+    if ($info) { return $info.Path }
+    return $null
+}
+
+function Test-DSController {
+    $info = Get-DSDeviceInfo
+    if (-not $info) {
+        return [PSCustomObject]@{
+            State   = "NotPaired"
+            Model   = "None"
+            Message = "No Bluetooth DualSense paired (VID_054C / PID_0CE6 or PID_0DF2)."
+        }
+    }
+    if ($info.State -eq "Asleep") {
+        return [PSCustomObject]@{
+            State   = "Asleep"
+            Model   = $info.Model
+            Message = "$($info.Model) paired, but asleep/offline - tap the PS button to wake."
+        }
+    }
+    return [PSCustomObject]@{
+        State   = "Connected"
+        Model   = $info.Model
+        Message = "$($info.Model) connected & ready over Bluetooth (0x31 HID)."
+    }
+}
+# ==============================================================================
+# Reset, Lighting, Haptics & Adaptive Triggers
+# ==============================================================================
+function Reset-DS {
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x0F, 0) # Rumble1 | Rumble2 | R2 | L2
+    $pkt.SetValue([byte]0x15, 1) # Mic LED | Lightbar | Player LEDs
+    $pkt.SetValue([byte]0x20, 42) # Clear player LEDs
+    [DSToolsCore]::SendRawPacket($p, $pkt, $true) | Out-Null
+    [DSToolsCore]::SetRgb($p, 0, 0, 255) | Out-Null
+    Write-Host "DSReset -> Motors parked, rumble stopped, LEDs restored." -ForegroundColor Green
 }
 
 function Set-DSColor {
-    param([string]$Hex = "#FF0055")
-    $Hex = $Hex.TrimStart('#')
+    param([Parameter(Mandatory)][string]$Hex)
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::SetRgb($p, [Convert]::ToByte($Hex.Substring(0,2),16), [Convert]::ToByte($Hex.Substring(2,2),16), [Convert]::ToByte($Hex.Substring(4,2),16)) | Out-Null
-    Write-Host "DSColor -> #$Hex" -ForegroundColor Green
+    $clean = $Hex.TrimStart('#')
+    if ($clean.Length -ne 6) { Write-Warning "Provide a 6-digit hex code like #00FFFB"; return }
+    $r = [Convert]::ToByte($clean.Substring(0,2), 16)
+    $g = [Convert]::ToByte($clean.Substring(2,2), 16)
+    $b = [Convert]::ToByte($clean.Substring(4,2), 16)
+    [DSToolsCore]::SetRgb($p, $r, $g, $b) | Out-Null
+    Write-Host "DSColor -> #$clean (RGB: $r, $g, $b)" -ForegroundColor Cyan
 }
 
-function Set-DSMicLed {
-    param([ValidateSet("Off","On","Pulse")][string]$Mode = "On")
+function Set-DSRgb {
+    param([byte]$R, [byte]$G, [byte]$B)
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt.SetValue([byte]0x01, 3)
-    $pkt.SetValue([byte](@{"Off"=0;"On"=1;"Pulse"=2}[$Mode]), 10)
+    [DSToolsCore]::SetRgb($p, $R, $G, $B) | Out-Null
+    Write-Host "DSRgb -> RGB($R, $G, $B)" -ForegroundColor Cyan
+}
+
+function Set-DSRumble {
+    param([byte]$Heavy = 128, [byte]$Light = 128, [int]$DurationMs = 500)
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x03, 0)
+    $pkt.SetValue([byte]$Heavy, 2)
+    $pkt.SetValue([byte]$Light, 3)
     [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
-    Write-Host "DSMicLed -> $Mode" -ForegroundColor DarkYellow
+    if ($DurationMs -gt 0) {
+        Start-Sleep -Milliseconds $DurationMs
+        $pkt.SetValue([byte]0, 2)
+        $pkt.SetValue([byte]0, 3)
+        [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
+    }
 }
 
 function Set-DSPlayerLeds {
-    param([byte]$Mask = 0x1F)
+    param([ValidateRange(0,5)][int]$Count = 1, [switch]$Instant)
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt.SetValue([byte]0x10, 3)
-    $pkt.SetValue([byte]($Mask -bor 0x20), 45)
+    $masks = @{ 0 = 0x00; 1 = 0x04; 2 = 0x0A; 3 = 0x15; 4 = 0x1B; 5 = 0x1F }
+    $val = $masks[$Count]
+    if ($Instant) { $val = $val -bor 0x20 }
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x10, 1)
+    $pkt.SetValue([byte]$val, 42)
     [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
-    Write-Host "DSPlayerLeds -> 0x$($Mask.ToString('X2'))" -ForegroundColor White
 }
-function Set-DSTriggers {
+
+function Set-DSMicLed {
+    param([ValidateSet("Off","On","Pulse")][string]$State = "Off")
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    $map = @{ "Off" = 0; "On" = 1; "Pulse" = 2 }
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x01, 1)
+    $pkt.SetValue([byte]$map[$State], 8)
+    [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
+}
+
+function Set-DSTrigger {
     param(
-        [ValidateSet("Off","Rigid","Weapon","MachineGun")][string]$Preset = "Weapon",
-        [ValidateSet("Both","L2","R2")][string]$Trigger = "Both"
+        [ValidateSet("L2","R2")][string]$Side = "R2",
+        [ValidateSet("Off","Continuous","Section","MachineGun")][string]$Mode = "Off",
+        [byte]$StartPos = 40, [byte]$EndPos = 220, [byte]$Force = 4, [byte]$Frequency = 15
     )
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [byte[]]$cfg = switch ($Preset) {
-        "Off"        { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 }
-        "Rigid"      { 0x01,0x10,0xFF,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 }
-        "Weapon"     { 0x02,0x20,0x70,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00 }
-        "MachineGun" { 0x06,0x1C,0xFF,0x18,0x00,0x00,0x00,0x00,0x00,0x00,0x00 }
+    switch ($Mode) {
+        "Off"        { [DSToolsCore]::SetTrigger($p, $Side, 0x00, 0, 0, 0, 0, 0, 0) | Out-Null }
+        "Continuous" { [DSToolsCore]::SetTrigger($p, $Side, 0x01, $StartPos, $Force, 0, 0, 0, 0) | Out-Null }
+        "Section"    { [DSToolsCore]::SetTrigger($p, $Side, 0x02, $StartPos, $EndPos, $Force, 0, 0, 0) | Out-Null }
+        "MachineGun" { [DSToolsCore]::SetTrigger($p, $Side, 0x06, $StartPos, $Force, $Frequency, 0, 0, 0) | Out-Null }
     }
-    [byte]$flag = @{"R2"=0x04;"L2"=0x08;"Both"=0x0C}[$Trigger]
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt.SetValue($flag, 2)
-    if ($flag -band 0x04) { [Array]::Copy($cfg, 0, $pkt, 12, 11) }
-    if ($flag -band 0x08) { [Array]::Copy($cfg, 0, $pkt, 23, 11) }
-    [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
-    Write-Host "DSTriggers ($Trigger) -> $Preset" -ForegroundColor Cyan
+    Write-Host "DSTrigger [$Side] -> $Mode (Start=$StartPos, End=$EndPos, Force=$Force, Freq=${Frequency}Hz)" -ForegroundColor Yellow
 }
-
-function Start-DSLedWave {
-    param([int]$SpeedMs = 250)
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::RunLedWave($p, $SpeedMs)
-}
-
-function Set-DSVibrationTrigger {
-    param([byte]$Hz = 15, [byte]$Strength = 3, [byte]$StartPos = 127, [ValidateSet("R2","L2","Both")][string]$Trigger = "R2")
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [byte[]]$cfg = 0x06, $Hz, $Strength, $StartPos, 0x00,0x00,0x00,0x00,0x00,0x00,0x00
-    [byte]$flag = @{"R2"=0x04;"L2"=0x08;"Both"=0x0C}[$Trigger]
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt.SetValue($flag, 2)
-    if ($flag -band 0x04) { [Array]::Copy($cfg, 0, $pkt, 12, 11) }
-    if ($flag -band 0x08) { [Array]::Copy($cfg, 0, $pkt, 23, 11) }
-    [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
-    Write-Host "DSVibration ($Trigger) -> $Hz Hz | Strength: $Strength | Start: $StartPos" -ForegroundColor Cyan
-}
-
-function Set-DSAds {
-    param([byte]$Tension = 45, [byte]$StartPos = 16)
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [byte[]]$cfg = 0x01, $StartPos, $Tension, 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt.SetValue([byte]0x08, 2)
-    [Array]::Copy($cfg, 0, $pkt, 23, 11)
-    [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
-    Write-Host "DSAds (L2) -> Tension: $Tension" -ForegroundColor Cyan
-}
-
+# ==============================================================================
+# Telemetry & Interactive Modes (All support Q / Esc / Ctrl+C / Circle exit)
+# ==============================================================================
 function Get-DSBattery {
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    $pkt = [DSToolsCore]::ReadSinglePacket($p)
-    if (-not $pkt) { Write-Warning "DualSense asleep — tap PS button."; return }
-    $raw = [byte]$pkt.GetValue(54)
-    $lvl = $raw -band 0x0F
-    $st = ($raw -shr 4) -band 0x0F
-    $pct = if ($st -eq 2) { 100 } elseif ($lvl -eq 0) { 5 } else { [Math]::Min(100, ($lvl * 10) + 5) }
-    $status = switch ($st) { 0 {"Discharging"} 1 {"Charging"} 2 {"Fully Charged"} default {"Code 0x$($st.ToString('X'))"} }
-    [PSCustomObject]@{ Battery = "$pct%"; Status = $status; RawLevel = "$lvl/10"; Hex = "0x$($raw.ToString('X2'))" }
-}
-
-function Start-DSMinigun {
-    param(
-        [byte]$MinHz = 4,
-        [byte]$MaxHz = 63,
-        [byte]$Strength = 4,
-        [byte]$StartPos = 16,
-        [double]$RampUpSec = 3.5,
-        [double]$RampDownSec = 2.5,
-        [byte]$MaxRumble = 180
-    )
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::RunMinigun($p, $MinHz, $MaxHz, $Strength, $StartPos, $RampUpSec, $RampDownSec, $MaxRumble)
-}
-
-
-function Start-DSTouchPaint {
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::RunTouchPaint($p)
-}
-
-function Start-DSTrackpad {
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::RunTrackpad($p)
-}
-
-function Watch-DSSticks {
-    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::RunStickMonitor($p)
+    $buf = [DSToolsCore]::ReadSinglePacket($p)
+    if (-not $buf) { Write-Warning "Failed to read HID report."; return }
+    $raw = [byte]$buf.GetValue(54)
+    $level = ($raw -band 0x0F)
+    $pct = [Math]::Min(100, ($level * 10) + 5)
+    $stateCode = ($raw -shr 4) -band 0x0F
+    $state = switch ($stateCode) {
+        0 { "Discharging" } 1 { "Charging" } 2 { "Full" }
+        10 { "Voltage/Temp Error" } 11 { "Charging Error" } default { "Unknown ($stateCode)" }
+    }
+    [PSCustomObject]@{ Battery = "$pct%"; Status = $state; RawHex = ("0x{0:X2}" -f $raw) }
 }
 
 function Watch-DSMotion {
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    [DSToolsCore]::WatchMotion($p)
-}
-
-function Get-DSTools {
-    Write-Host "`n=== DSTools v1.2 (Sysinternals-Style DualSense Suite) ===" -ForegroundColor Magenta
-    Write-Host "  Set-DSColor '#FF0055'             -> Set RGB lightbar hex color"
-    Write-Host "  Set-DSMicLed 'On'|'Pulse'|'Off'   -> Set orange mute mic LED"
-    Write-Host "  Set-DSPlayerLeds 0x1F             -> Set white player indicator dots"
-    Write-Host "  Set-DSTriggers 'Weapon' 'Both'    -> Presets: Off, Rigid, Weapon, MachineGun"
-    Write-Host "  Set-DSVibrationTrigger -Hz 15     -> Custom Hz/Strength/StartPos recoil"
-    Write-Host "  Set-DSAds -Tension 45             -> Smooth L2 aiming tension"
-    Write-Host "  Get-DSBattery                     -> Check live battery % & charge status"
-    Write-Host "  Start-DSMinigun                   -> Dynamic R2 spin-up/spin-down loop"
-    Write-Host "  Start-DSTouchPaint                -> Touchpad 1920x1080 HSV color mixer"
-    Write-Host "  Start-DSTrackpad                  -> 1:1 1080p wireless Windows trackpad"
-    Write-Host "  Watch-DSSticks                    -> Live stick drift & endpoint monitor"
-    Write-Host "  Watch-DSMotion                    -> Live 6-axis gyro & accelerometer telemetry`n"
-    Write-Host "  ---------------------------------NEW--------------------------------------" -ForegroundColor Cyan
-    Write-Host "  Start-DSLedWave -SpeedMs 250      -> Inward/outward player LED wave loop"
-    Write-Host "  Start-DSPolice -ms 750            -> GTA wanted-level red/blue siren flasher"
-    Write-Host "  Start-DSRave -Mode Rainbow -ms 25 -> Zero-blink HSV rainbow & strobe mode"
-    Write-Host "  Reset-DS                          -> Park triggers, rumble & LEDs cleanly`n"
-}
-
-Get-DSTools
-
-
-function Start-DSRave {
-    param(
-        [Alias("ms")]
-        [int]$IntervalMs = 20,
-        [ValidateSet("Rainbow", "Strobe")]
-        [string]$Mode = "Rainbow"
-    )
-    Write-Host "DSRave ($Mode | ${IntervalMs}ms) active - Press Ctrl+C to stop..." -ForegroundColor Magenta
+    Write-Host "Streaming 6-Axis IMU (Press Q, Esc, or Ctrl+C to stop)..." -ForegroundColor Cyan
     try {
-        if ($Mode -eq "Strobe") {
-            $colors = @("#FF0000", "#00FF00", "#0000FF", "#FF00FF", "#00FFFF", "#FFFF00")
-            $i = 0
-            while ($true) {
-                Set-DSColor $colors[$i % $colors.Count]
-                $i++
-                if ($IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
-            }
-        } else {
-            $hue = 0
-            while ($true) {
-                $h = ($hue % 360) / 60.0
-                $c = 255
-                $x = [int](255 * (1 - [math]::Abs(($h % 2) - 1)))
-                $r, $g, $b = switch ([math]::Floor($h)) {
-                    0 { $c, $x, 0 }
-                    1 { $x, $c, 0 }
-                    2 { 0, $c, $x }
-                    3 { 0, $x, $c }
-                    4 { $x, 0, $c }
-                    default { $c, 0, $x }
-                }
-                Set-DSColor ("#{0:X2}{1:X2}{2:X2}" -f $r, $g, $b)
-                $hue += 12
-                if ($IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
-            }
+        while (-not [DSToolsCore]::HasQuitKey()) {
+            $b = [DSToolsCore]::ReadSinglePacket($p)
+            if (-not $b) { continue }
+            if (([byte]$b.GetValue(9) -band 0x40) -ne 0) { break }
+            $gx = [BitConverter]::ToInt16($b, 17); $gy = [BitConverter]::ToInt16($b, 19); $gz = [BitConverter]::ToInt16($b, 21)
+            $ax = [BitConverter]::ToInt16($b, 23); $ay = [BitConverter]::ToInt16($b, 25); $az = [BitConverter]::ToInt16($b, 27)
+            Write-Host ("`rGyro: X={0,6} Y={1,6} Z={2,6} | Accel: X={3,6} Y={4,6} Z={5,6}   " -f $gx,$gy,$gz,$ax,$ay,$az) -NoNewline
+            Start-Sleep -Milliseconds 30
+        }
+    } finally { Write-Host "" }
+}
+
+function Start-DSTrackpad {
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    Write-Host "DSTrackpad active! Touchpad = Mouse, R1 = Left-Click. Press Q, Esc, Ctrl+C, or Circle to exit." -ForegroundColor Green
+    [DSToolsCore]::RunTrackpad($p)
+    Write-Host "DSTrackpad exited." -ForegroundColor Green
+}
+
+function Start-DSMinigun {
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    Write-Host "DSMinigun Armed! Hold R2 to spin up barrels. Press Q, Esc, Ctrl+C, or Circle to exit." -ForegroundColor Yellow
+    try {
+        [DSToolsCore]::RunMinigun($p)
+    } finally {
+        Reset-DS
+        Write-Host "DSMinigun disarmed -> Motors parked." -ForegroundColor Green
+    }
+}
+
+function Start-DSTouchPaint {
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    Write-Host "DSTouchPaint active! Slide finger on touchpad to mix colors. Press Q, Esc, Ctrl+C, or Circle to exit." -ForegroundColor Cyan
+    try {
+        [DSToolsCore]::RunTouchPaint($p)
+    } finally {
+        Reset-DS
+        Write-Host "DSTouchPaint exited." -ForegroundColor Green
+    }
+}
+
+function Start-DSPolice {
+    param([Alias("ms")][int]$IntervalMs = 750)
+    $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
+    [DSToolsCore]::SetRgb($p, 255, 0, 0) | Out-Null
+    Write-Host "DSPolice (${IntervalMs}ms) active - Press Q, Esc, or Ctrl+C to stop..." -ForegroundColor Red
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x04, 1)
+    $blue = $false
+    try {
+        while (-not [DSToolsCore]::HasQuitKey()) {
+            $pkt.SetValue([byte]($(if ($blue) { 0 } else { 255 })), 44)
+            $pkt.SetValue([byte]0, 45)
+            $pkt.SetValue([byte]($(if ($blue) { 255 } else { 0 })), 46)
+            [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
+            $blue = -not $blue
+            if ($IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
         }
     } finally {
         Reset-DS
-        Write-Host "Rave ended -> DualSense reset." -ForegroundColor Green
     }
 }
 
 function Start-DSRave {
     param(
-        [Alias("ms")]
-        [int]$IntervalMs = 25,
-        [ValidateSet("Rainbow", "Strobe")]
-        [string]$Mode = "Rainbow"
+        [Alias("ms")][int]$IntervalMs = 25,
+        [ValidateSet("Rainbow", "Strobe")][string]$Mode = "Rainbow"
     )
     $p = Get-DSPath; if (-not $p) { Write-Warning "BT DualSense not found."; return }
-    $null = [DSToolsCore]::SetRgb($p, 255, 0, 0)
-    Write-Host "DSRave ($Mode | ${IntervalMs}ms | Zero-Blink) - Press Ctrl+C to stop..." -ForegroundColor Magenta
+    [DSToolsCore]::SetRgb($p, 255, 0, 0) | Out-Null
+    Write-Host "DSRave ($Mode | ${IntervalMs}ms | Zero-Blink) - Press Q, Esc, or Ctrl+C to stop..." -ForegroundColor Magenta
     $hue = 0; $i = 0
     $strobeColors = @(@(255,0,0), @(0,255,0), @(0,0,255), @(255,0,255), @(0,255,255), @(255,255,0))
-    $pkt = [byte[]][Array]::CreateInstance([byte], 78)
-    $pkt = 0x04
+    $pkt = [byte[]][Array]::CreateInstance([byte], 72)
+    $pkt.SetValue([byte]0x04, 1)
     try {
-        while ($true) {
-            if ($Mode -eq "Strobe") { $r, $g, $b = $strobeColors[$i % $strobeColors.Count]; $i++ }
-            else {
+        while (-not [DSToolsCore]::HasQuitKey()) {
+            if ($Mode -eq "Strobe") {
+                $c = $strobeColors[$i % $strobeColors.Count]; $i++
+                $r = $c.GetValue(0); $g = $c.GetValue(1); $b = $c.GetValue(2)
+            } else {
                 $h = ($hue % 360) / 60.0
                 $x = [int](255 * (1 - [math]::Abs(($h % 2) - 1)))
                 $r, $g, $b = switch ([math]::Floor($h)) {
@@ -639,8 +596,10 @@ function Start-DSRave {
                 }
                 $hue += 6
             }
-            $pkt = [byte]$r; $pkt = [byte]$g; $pkt = [byte]$b
-            $null = [DSToolsCore]::SendRawPacket($p, $pkt, $false)
+            $pkt.SetValue([byte]$r, 44)
+            $pkt.SetValue([byte]$g, 45)
+            $pkt.SetValue([byte]$b, 46)
+            [DSToolsCore]::SendRawPacket($p, $pkt, $false) | Out-Null
             if ($IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
         }
     } finally {
@@ -648,3 +607,62 @@ function Start-DSRave {
         Write-Host "Rave ended -> DualSense reset." -ForegroundColor Green
     }
 }
+# ==============================================================================
+# Help & Bootup Banner
+# ==============================================================================
+$script:DSToolsVersion = "1.3"
+
+function Get-DSVersion {
+    $ctrl = Test-DSController
+    [PSCustomObject]@{
+        Version    = $script:DSToolsVersion
+        PowerShell = "$($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+        Controller = $ctrl.Model
+        Status     = $ctrl.State
+    }
+}
+
+$script:DSToolsVersion = "1.3"
+
+function Get-DSVersion {
+    $ctrl = Test-DSController
+    [PSCustomObject]@{
+        Version    = $script:DSToolsVersion
+        PowerShell = "$($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+        Controller = $ctrl.Model
+        Status     = $ctrl.State
+    }
+}
+
+function Get-DSTools {
+    $status = Test-DSController
+    Write-Host "`n=== DSTools v1.3 (Sysinternals-Style DualSense Suite) ===" -ForegroundColor Magenta
+    switch ($status.State) {
+        "Connected" {
+            $bat = Get-DSBattery
+            $batInfo = if ($bat) { " | Battery: $($bat.Battery) ($($bat.Status))" } else { "" }
+            Write-Host "  [OK] $($status.Message)$batInfo" -ForegroundColor Green
+        }
+        "Asleep"    { Write-Host "  [!] $($status.Message)" -ForegroundColor Yellow }
+        "NotPaired" { Write-Host "  [X] $($status.Message)" -ForegroundColor Red }
+    }
+    Write-Host ""
+    Write-Host "  Test-DSController                 " -NoNewline -ForegroundColor Cyan; Write-Host "- Check BT connection, model & wake state"
+    Write-Host "  Set-DSColor '#FF00AA'             " -NoNewline -ForegroundColor Cyan; Write-Host "- Set lightbar via Hex code"
+    Write-Host "  Set-DSRgb 0 255 128               " -NoNewline -ForegroundColor Cyan; Write-Host "- Set lightbar via RGB values"
+    Write-Host "  Start-DSRave [-ms 25] [-Mode ...] " -NoNewline -ForegroundColor Cyan; Write-Host "- Zero-blink Rainbow or Strobe (Q/Esc to stop)"
+    Write-Host "  Start-DSPolice [-ms 750]          " -NoNewline -ForegroundColor Cyan; Write-Host "- Flashing red/blue siren (Q/Esc to stop)"
+    Write-Host "  Set-DSPlayerLeds 3 [-Instant]     " -NoNewline -ForegroundColor Cyan; Write-Host "- Toggle the 5 white bottom LEDs (0-5)"
+    Write-Host "  Set-DSMicLed On|Off|Pulse         " -NoNewline -ForegroundColor Cyan; Write-Host "- Control the orange mute LED"
+    Write-Host "  Set-DSRumble 200 100 500          " -NoNewline -ForegroundColor Cyan; Write-Host "- Dual-motor vibration (Heavy, Light, ms)"
+    Write-Host "  Set-DSTrigger R2 MachineGun ...   " -NoNewline -ForegroundColor Cyan; Write-Host "- Custom L2/R2 adaptive resistance & recoil"
+    Write-Host "  Start-DSMinigun                   " -NoNewline -ForegroundColor Cyan; Write-Host "- Interactive rotary cannon on R2 (Q/Esc/Circle)"
+    Write-Host "  Start-DSTouchPaint                " -NoNewline -ForegroundColor Cyan; Write-Host "- Paint lightbar colors on touchpad (Q/Esc/Circle)"
+    Write-Host "  Get-DSBattery                     " -NoNewline -ForegroundColor Cyan; Write-Host "- Read battery % and charging status"
+    Write-Host "  Watch-DSMotion                    " -NoNewline -ForegroundColor Cyan; Write-Host "- Live 6-Axis Gyro & Accelerometer (Q/Esc)"
+    Write-Host "  Start-DSTrackpad                  " -NoNewline -ForegroundColor Cyan; Write-Host "- Turn touchpad into a PC mouse (Q/Esc/Circle)"
+    Write-Host "  Get-DSVersion                     " -NoNewline -ForegroundColor Cyan; Write-Host "- Show loaded DSTools & PowerShell version"
+    Write-Host "  Reset-DS                          " -NoNewline -ForegroundColor Cyan; Write-Host "- Park motors, stop rumble & restore LEDs`n"
+}
+
+Get-DSTools
