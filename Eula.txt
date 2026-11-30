@@ -1,0 +1,106 @@
+================================================================================
+DSTOOLS SOFTWARE LICENSE TERMS AND HARDWARE SAFETY AGREEMENT (v1.3)
+Copyright (c) 2026 jack-the-developer-4813
+================================================================================
+
+IMPORTANT — READ CAREFULLY BEFORE USING DSTOOLS:
+By extracting, loading, dot-sourcing, or running DSTools.ps1, dstools.cmd, or
+any DSTools cmdlet ("Software"), you agree to the terms of this Agreement. If
+you do not agree, do not use the Software and delete all copies immediately.
+
+--------------------------------------------------------------------------------
+1. DEFINITIONS
+--------------------------------------------------------------------------------
+1.1 "Software" means DSTools.ps1, dstools.cmd, the inline compiled C# Win32 HID
+    engine ("DSToolsCore"), and this Eula.txt file.
+1.2 "Supported Hardware" means Sony PlayStation 5 DualSense (VID_054C, PID_0CE6)
+    and DualSense Edge (VID_054C, PID_0DF2) controllers connected via Bluetooth
+    HID (Service UUID 00001124).
+1.3 "Actuators" means the left/right eccentric rumble motors and the L2/R2
+    adaptive trigger stepper/worm-gear cam assemblies inside Supported Hardware.
+
+--------------------------------------------------------------------------------
+2. GRANT OF LICENSE (MIT LICENSE)
+--------------------------------------------------------------------------------
+Copyright (c) 2026 jack-the-developer-4813
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this Software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+(a) Attribution: The above copyright notice and this permission notice shall be
+    included in all copies or substantial portions of the Software.
+(b) Safety Notice Preservation: Any redistribution must retain Sections 4 and 5
+    of this Agreement (Hardware & Photosensitivity Warnings).
+
+--------------------------------------------------------------------------------
+3. SYSTEM ACCESS & TECHNICAL OPERATIONS
+--------------------------------------------------------------------------------
+3.1 In-Memory C# Compilation: DSTools.ps1 compiles DSToolsCore in memory via
+    Add-Type without writing persistent .dll or .exe binaries to disk.
+3.2 Registry & Direct Win32 HID I/O: The Software performs read-only queries on
+    HKLM:\SYSTEM\CurrentControlSet\Enum\HID (filtering for UUID 00001124) and
+    opens direct handles to \\?\HID#... paths via kernel32.dll and hid.dll to
+    exchange 78-byte CRC-32 signed 0x31 Bluetooth reports.
+3.3 Input Synthesis & Bootup: Start-DSTrackpad maps touchpad input to Windows
+    cursor events via user32.dll. If launched in PowerShell 5.1, Smart Bootup
+    may prompt to relaunch or install PowerShell 7+ via winget.
+--------------------------------------------------------------------------------
+4. ELECTROMECHANICAL HARDWARE & ACTUATOR SAFETY WARNINGS
+--------------------------------------------------------------------------------
+WARNING: DSTools sends raw motor duty-cycle and trigger resistance commands
+directly to your controller. Improper parameters or continuous loops can cause
+accelerated mechanical wear, heat, or permanent damage.
+
+4.1 Adaptive Triggers (Set-DSTrigger, Start-DSMinigun): High force values,
+    rapid MachineGun frequencies, or continuous loops stress internal worm-gear
+    cams and return springs. Never force or pry triggers against active motor
+    resistance.
+4.2 Rumble Motors (Set-DSRumble): Prolonged high-duty vibration generates heat
+    and accelerates motor wear. Discontinue use if the controller feels warm.
+4.3 Mandatory Motor Parking (Reset-DS): Always exit interactive loops cleanly
+    using Q, Esc, Ctrl+C, or Circle so the try/finally block runs Reset-DS
+    (mode 0x00) to park worm-gear cams at home rest. If a session crashes or
+    disconnects mid-effect, reconnect and run Reset-DS immediately.
+
+--------------------------------------------------------------------------------
+5. PHOTOSENSITIVE EPILEPSY WARNING
+--------------------------------------------------------------------------------
+Cmdlets such as Start-DSRave (especially Strobe mode or low -ms intervals) and
+Start-DSPolice produce rapid, high-contrast flashing light patterns that may
+trigger seizures in individuals with photosensitive epilepsy. Immediately press
+Q, Esc, or Ctrl+C to stop if you experience dizziness, altered vision, eye or
+muscle twitches, or disorientation.
+
+--------------------------------------------------------------------------------
+6. PRIVACY & ZERO TELEMETRY
+--------------------------------------------------------------------------------
+DSTools runs 100% locally. No personal data, sensor streams, serial numbers, or
+usage analytics are collected or transmitted. Outbound network traffic occurs
+only if you explicitly approve installing PowerShell 7+ via winget on boot.
+
+--------------------------------------------------------------------------------
+7. TRADEMARKS & NON-AFFILIATION
+--------------------------------------------------------------------------------
+"PlayStation", "PS5", "DualSense", and "DualSense Edge" are trademarks of Sony
+Interactive Entertainment Inc. "Windows", "PowerShell", "Sysinternals", and
+"PsTools" are trademarks of Microsoft Corporation. DSTools is an independent
+open-source project and is not affiliated with or endorsed by Sony or Microsoft.
+
+--------------------------------------------------------------------------------
+8. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+--------------------------------------------------------------------------------
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. THE AUTHOR DOES NOT WARRANT COMPATIBILITY WITH FUTURE SONY CONTROLLER
+FIRMWARE UPDATES.
+
+IN NO EVENT SHALL THE AUTHOR (jack-the-developer-4813) BE LIABLE FOR ANY CLAIM,
+DAMAGES, STRIPPED TRIGGER GEARS, BURNED-OUT MOTORS, BATTERY DEGRADATION, DATA
+LOSS, OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.
+
+================================================================================
+END OF AGREEMENT — DSTools v1.3 (jack-the-developer-4813)
+================================================================================
